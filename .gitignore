@@ -1,0 +1,42 @@
+# 敏感配置文件
+application-local.yml
+*.local.yml
+*.local.properties
+.env
+.env.local
+
+# IDE
+.idea/
+.vscode/
+*.iml
+*.iws
+*.ipr
+
+# 后端构建产物
+target/
+*.jar
+*.war
+
+# 前端依赖和构建产物
+node_modules/
+dist/
+build/
+
+# 临时文件和日志
+tmp/
+temp/
+logs/
+*.log
+
+# 代码生成输出目录（用户自己生成的项目）
+blank-codefather-bakced/tmp/
+blank-codefather-bakced/code_output/
+
+# AI 技能文件（前端代理相关）
+blank-codefather-fronted/.agent/
+blank-codefather-fronted/.agents/
+blank-codefather-fronted/skills-lock.json
+
+# OS 文件
+.DS_Store
+Thumbs.db

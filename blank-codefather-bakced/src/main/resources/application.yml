@@ -1,0 +1,88 @@
+spring:
+  application:
+    name: blank-codefather-backend
+  # MySQL 配置
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DB:blank_code_father}?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=UTC
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_PASSWORD:your_password}
+
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:local}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      ttl: ${REDIS_TTL:3600}
+
+  # Session 配置
+  session:
+    timeout: ${SESSION_TIMEOUT:2592000}
+
+server:
+  port: ${SERVER_PORT:8123}
+  servlet:
+    context-path: ${SERVER_CONTEXT_PATH:/api}
+    session:
+      cookie:
+        max-age: ${SESSION_COOKIE_MAX_AGE:2592000}
+
+# LangChain4j OpenAI 配置（支持任意兼容 OpenAI API 的模型）
+langchain4j:
+  open-ai:
+    chat-model:
+      base-url: ${LLM_BASE_URL:https://api.openai.com/v1}
+      api-key: ${LLM_API_KEY:your-api-key-here}
+      model-name: ${LLM_MODEL_NAME:gpt-4o-mini}
+      max-tokens: ${LLM_MAX_TOKENS:8192}
+      temperature: ${LLM_TEMPERATURE:0.7}
+      log-requests: ${LLM_LOG_REQUESTS:true}
+      log-responses: ${LLM_LOG_RESPONSES:true}
+      timeout: ${LLM_TIMEOUT:PT5M}
+      strict-json-schema: ${LLM_STRICT_JSON_SCHEMA:true}
+    streaming-chat-model:
+      base-url: ${LLM_BASE_URL:https://api.openai.com/v1}
+      api-key: ${LLM_API_KEY:your-api-key-here}
+      model-name: ${LLM_MODEL_NAME:gpt-4o-mini}
+      max-tokens: ${LLM_MAX_TOKENS:8192}
+      temperature: ${LLM_TEMPERATURE:0.7}
+      log-requests: ${LLM_LOG_REQUESTS:true}
+      log-responses: ${LLM_LOG_RESPONSES:true}
+      timeout: ${LLM_TIMEOUT:PT5M}
+      strict-json-schema: ${LLM_STRICT_JSON_SCHEMA:true}
+
+# 腾讯云 COS 对象存储配置
+cos:
+  client:
+    host: ${COS_HOST:https://your-bucket.cos.region.myqcloud.com}
+    secret-id: ${COS_SECRET_ID:your-secret-id}
+    secret-key: ${COS_SECRET_KEY:your-secret-key}
+    region: ${COS_REGION:ap-beijing}
+    bucket: ${COS_BUCKET:your-bucket-name}
+
+# 封面截图配置
+app:
+  screenshot:
+    browser-type: ${SCREENSHOT_BROWSER:auto}
+    base-url: ${SCREENSHOT_BASE_URL:http://localhost:8123/api/static}
+    chrome-driver-path: ${CHROME_DRIVER_PATH:}
+    chrome-binary-path: ${CHROME_BINARY_PATH:}
+    chrome-driver-use-mirror: ${CHROME_DRIVER_USE_MIRROR:true}
+    chrome-driver-repository-url: ${CHROME_DRIVER_REPOSITORY_URL:https://npmmirror.com/mirrors/chromedriver/}
+    chrome-driver-version: ${CHROME_DRIVER_VERSION:}
+    edge-driver-path: ${EDGE_DRIVER_PATH:}
+    edge-binary-path: ${EDGE_BINARY_PATH:}
+    edge-driver-repository-url: ${EDGE_DRIVER_REPOSITORY_URL:}
+    edge-driver-version: ${EDGE_DRIVER_VERSION:}
+
+# Swagger / Knife4j 配置
+springdoc:
+  group-configs:
+    - group: 'default'
+      packages-to-scan: com.ljy.blankcodefather.controller
+
+knife4j:
+  enable: true
+  setting:
+    language: zh_cn
