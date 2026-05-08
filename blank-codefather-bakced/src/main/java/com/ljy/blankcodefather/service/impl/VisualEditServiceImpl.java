@@ -1,39 +1,36 @@
 package com.ljy.blankcodefather.service.impl;
 
-import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
 import com.ljy.blankcodefather.ai.AiCodeGeneratorService;
 import com.ljy.blankcodefather.ai.AiCodeGeneratorServiceFactory;
+import com.ljy.blankcodefather.ai.conversation.ConversationAssembler;
+import com.ljy.blankcodefather.ai.conversation.ToolDisplayFormatter;
 import com.ljy.blankcodefather.ai.model.enums.CodeGenTypeEnum;
-import com.ljy.blankcodefather.ai.model.message.*;
 import com.ljy.blankcodefather.exception.BusinessException;
 import com.ljy.blankcodefather.exception.ErrorCode;
 import com.ljy.blankcodefather.model.dto.app.visual.VisualEditContext;
 import com.ljy.blankcodefather.model.dto.app.visual.VisualEditResult;
+import com.ljy.blankcodefather.model.dto.conversation.ConversationBlock;
+import com.ljy.blankcodefather.model.dto.conversation.ConversationBlockTypeEnum;
+import com.ljy.blankcodefather.model.dto.conversation.ConversationModeEnum;
+import com.ljy.blankcodefather.model.dto.conversation.ReplayPart;
 import com.ljy.blankcodefather.model.entity.App;
 import com.ljy.blankcodefather.model.entity.User;
-import com.ljy.blankcodefather.model.enums.MessageTypeEnum;
-import com.ljy.blankcodefather.service.ChatHistoryService;
 import com.ljy.blankcodefather.service.VisualEditService;
+import com.ljy.blankcodefather.utils.VisualEditPromptComposer;
 import dev.langchain4j.service.TokenStream;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.FluxSink;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.Locale;
+import java.util.Map;
 
-/**
- * 页面片段编辑编排层。
- * 只负责驱动 AI + 工具流，不再引入额外结果包装类。
- */
 @Slf4j
 @Service
 public class VisualEditServiceImpl implements VisualEditService {
@@ -42,314 +39,199 @@ public class VisualEditServiceImpl implements VisualEditService {
     private AiCodeGeneratorServiceFactory aiCodeGeneratorServiceFactory;
 
     @Resource
-    private ChatHistoryService chatHistoryService;
+    private ConversationAssembler conversationAssembler;
+
+    @Resource
+    private ToolDisplayFormatter toolDisplayFormatter;
 
     @Resource
     private VisualEditWorkspaceService visualEditWorkspaceService;
 
+    @Resource
+    private VisualEditPromptComposer visualEditPromptComposer;
+
     @Override
     public Flux<String> editAppComponent(App app, VisualEditContext context, String userMessage, User loginUser) {
         return Flux.create(sink -> {
-            StringBuilder thinkingBuilder = new StringBuilder();
-            StringBuilder toolTraceBuilder = new StringBuilder();
-            StringBuilder assistantResponseBuilder = new StringBuilder();
             CodeGenTypeEnum codeGenType = CodeGenTypeEnum.getEnumByValue(app.getCodeGenType());
+            throwIfInvalid(context, codeGenType);
+
+            ConversationAssembler.AssistantTurnState state =
+                    conversationAssembler.beginAssistantTurn(app.getId(), loginUser.getId(), ConversationModeEnum.VISUAL_EDIT);
+            sink.next(conversationAssembler.encodeStart(state));
 
             try {
-                if (codeGenType == null) {
-                    throw new BusinessException(ErrorCode.SYSTEM_ERROR, "应用代码类型不存在");
-                }
-
-                // 参数检查
-                if (StrUtil.isBlank(context.getCodeGenType())) {
-                    return;
-                }
-                if (!StrUtil.equals(context.getCodeGenType(), codeGenType.getValue()))
-                {
-                    throw new BusinessException(ErrorCode.PARAM_ERROR, "页面类型与应用真实类型不一致");
-                }
-
-                // 定位组件的源文件夹
                 visualEditWorkspaceService.openSession(app.getId(), codeGenType, context);
-
-                // 获得工厂提供的对应服务的ai实例
                 AiCodeGeneratorService aiService = aiCodeGeneratorServiceFactory.getVisualEditAiService(app.getId(), codeGenType);
-
-                // 收集ai流式回答,并整理成: 深度思考 , 工具请求, 工具结果等实现内容
-                collectAiResponse(
-                        // 规范用户提示词
-                        aiService.generateEditCodeStream(app.getId(), buildAiUserPrompt(codeGenType, context, userMessage)),
-                        sink,
-                        thinkingBuilder,
-                        toolTraceBuilder,
-                        assistantResponseBuilder
-                );
-
-                String rawAssistantMessage = assistantResponseBuilder.toString().trim();
-
-
-                VisualEditResult resultMeta = visualEditWorkspaceService.buildFinalMeta(app.getId());
-                String persistedAssistantMessage = decorateAssistantMessage(resultMeta, rawAssistantMessage);
-
-
-                chatHistoryService.addChatHistory(
+                TokenStream tokenStream = aiService.generateEditCodeStream(
                         app.getId(),
-                        MessageTypeEnum.AI.getValue(),
-                        // 持久化存储,按照固定格式
-                        buildPersistedAiResponse(thinkingBuilder, toolTraceBuilder, persistedAssistantMessage),
-                        null,
-                        loginUser.getId()
+                        visualEditPromptComposer.buildModelPrompt(codeGenType, context, userMessage)
                 );
-
-
-                sink.next(ClientStreamMessage.PREFIX + JSONUtil.toJsonStr(new VisualEditResultMessage(
-                        resultMeta.getSummary(),
-                        resultMeta
-                )));
-                sink.complete();
-            } catch (Exception error) {
-                log.error("可视化编辑失败 | appId: {}", app.getId(), error);
-                String summary = StrUtil.blankToDefault(error.getMessage(), "可视化编辑失败");
-                String assistantMessage = buildFailedAssistantMessage(summary, context, userMessage);
-                chatHistoryService.addChatHistory(
-                        app.getId(),
-                        MessageTypeEnum.AI.getValue(),
-                        buildPersistedAiResponse(thinkingBuilder, toolTraceBuilder, assistantMessage),
-                        null,
-                        loginUser.getId()
-                );
-
-                VisualEditResult meta = new VisualEditResult();
-                meta.setStatus("failed");
-                meta.setSummary(summary);
-                meta.setEditedFilePaths(List.of());
-                meta.setSuccess(false);
-                sink.next(ClientStreamMessage.PREFIX + JSONUtil.toJsonStr(new VisualEditResultMessage(summary, meta)));
-                sink.complete();
-            } finally {
+                streamVisualEditToken(state, tokenStream, app, sink);
+            } catch (Exception e) {
+                log.error("可视化编辑失败 | appId: {}", app.getId(), e);
                 visualEditWorkspaceService.closeSession(app.getId());
+                handleVisualEditFailure(state, sink, normalizeAiErrorMessage(e));
             }
         });
     }
 
-
-    /**
-     * 将前端组件编辑信息context表述成更清晰的ai对话消息
-     * @param codeGenType
-     * @param context
-     * @param userMessage
-     * @return
-     */
-
-    private String buildAiUserPrompt(CodeGenTypeEnum codeGenType, VisualEditContext context, String userMessage) {
-        return """
-                【编辑模式】页面片段级可视化编辑
-                【应用类型】%s
-                【用户诉求】%s
-                【选中元素标签】%s
-                【选中元素文本】%s
-                【CSS选择器】%s
-                【DOM路径】%s
-                【元素HTML】%s
-                【容器选择器】%s
-                【容器文本摘要】%s
-                【页面路径】%s
-                【优先源码文件】%s
-
-                请严格走工具链完成修改，不要凭空假设文件内容。
-                """.formatted(
-                codeGenType.getValue(),
-                userMessage,
-                StrUtil.blankToDefault(context.getElementTag(), "-"),
-                StrUtil.blankToDefault(context.getElementText(), "-"),
-                StrUtil.blankToDefault(context.getCssSelector(), "-"),
-                StrUtil.blankToDefault(context.getDomPath(), "-"),
-                StrUtil.blankToDefault(context.getOuterHtml(), "-"),
-                StrUtil.blankToDefault(context.getContainerSelector(), "-"),
-                StrUtil.blankToDefault(context.getContainerTextSummary(), "-"),
-                StrUtil.blankToDefault(context.getPagePath(), "-"),
-                StrUtil.blankToDefault(context.getSourceFilePath(), "-")
-        ).trim();
+    private void throwIfInvalid(VisualEditContext context, CodeGenTypeEnum codeGenType) {
+        if (codeGenType == null) {
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "应用代码类型不存在");
+        }
+        if (context == null || StrUtil.isBlank(context.getCodeGenType())) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "页面类型不能为空");
+        }
+        if (!StrUtil.equals(context.getCodeGenType(), codeGenType.getValue())) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "页面类型与应用真实类型不一致");
+        }
     }
 
-    /**
-     * 规范化流式输出
-     * @param tokenStream
-     * @param sink
-     * @param thinkingBuilder
-     * @param toolTraceBuilder
-     * @param assistantResponseBuilder
-     */
-    private void collectAiResponse(
-            TokenStream tokenStream,
-            FluxSink<String> sink,
-            StringBuilder thinkingBuilder,
-            StringBuilder toolTraceBuilder,
-            StringBuilder assistantResponseBuilder
-    ) {
-        CompletableFuture<Void> future = new CompletableFuture<>();
-
+    private void streamVisualEditToken(ConversationAssembler.AssistantTurnState state, TokenStream tokenStream, App app,
+                                       reactor.core.publisher.FluxSink<String> sink) {
         tokenStream.onPartialResponse(partialResponse -> {
-                    assistantResponseBuilder.append(partialResponse);
-                    sink.next(ClientStreamMessage.encode(StreamMessageTypeEnum.AI_RESPONSE.getText(), partialResponse));
+                    int textIndex = conversationAssembler.ensureStreamingBlock(state, ConversationBlockTypeEnum.TEXT);
+                    if (!state.getEmittedBlockIndexes().contains(textIndex)) {
+                        sink.next(conversationAssembler.encodeBlock(state, textIndex));
+                    }
+                    conversationAssembler.appendDelta(state, textIndex, partialResponse);
+                    sink.next(conversationAssembler.encodeDelta(state, textIndex, partialResponse));
                 })
                 .onPartialThinking(partialThinking -> {
-                    String thinkingText = partialThinking.text();
-                    thinkingBuilder.append(thinkingText);
-                    sink.next(ClientStreamMessage.encode(StreamMessageTypeEnum.THINKING.getText(), thinkingText));
+                    int thinkingIndex = conversationAssembler.ensureStreamingBlock(state, ConversationBlockTypeEnum.THINKING);
+                    if (!state.getEmittedBlockIndexes().contains(thinkingIndex)) {
+                        sink.next(conversationAssembler.encodeBlock(state, thinkingIndex));
+                    }
+                    String delta = partialThinking.text();
+                    conversationAssembler.appendDelta(state, thinkingIndex, delta);
+                    sink.next(conversationAssembler.encodeDelta(state, thinkingIndex, delta));
                 })
                 .beforeToolExecution(before -> {
-                    String toolName = before.request().name();
-                    String arguments = before.request().arguments();
-                    toolTraceBuilder.append(toolName).append(": ").append(arguments).append("\n");
-                    sink.next(ClientStreamMessage.encode(StreamMessageTypeEnum.TOOL_REQUEST.getText(), "\n[选择工具] " + toolName + "\n"));
+                    int index = conversationAssembler.addBlock(
+                            state,
+                            ConversationBlock.toolCall(before.request().id(), before.request().name(), before.request().arguments()),
+                            ReplayPart.toolCall(before.request().id(), before.request().name(), before.request().arguments())
+                    );
+                    sink.next(conversationAssembler.encodeBlock(state, index));
                 })
                 .onToolExecuted(execution -> {
-                    String toolName = execution.request().name();
-                    String arguments = execution.request().arguments();
-                    String result = StrUtil.blankToDefault(execution.result(), "(empty)");
-                    toolTraceBuilder.append(toolName).append(" → ").append(result).append("\n");
-                    String displayText = buildToolExecutedDisplay(toolName, arguments, result);
-                    sink.next(ClientStreamMessage.encode(StreamMessageTypeEnum.TOOL_EXECUTED.getText(), displayText));
+                    String rendered = toolDisplayFormatter.renderToolResult(
+                            execution.request().name(),
+                            execution.request().arguments(),
+                            execution.result()
+                    );
+                    int index = conversationAssembler.addBlock(
+                            state,
+                            ConversationBlock.toolResult(execution.request().id(), rendered),
+                            ReplayPart.toolResult(execution.request().id(), rendered)
+                    );
+                    sink.next(conversationAssembler.encodeBlock(state, index));
                 })
-                .onCompleteResponse(response -> future.complete(null))
-                .onError(future::completeExceptionally)
+                .onCompleteResponse(response -> {
+                    try {
+                        VisualEditResult resultMeta = visualEditWorkspaceService.buildFinalMeta(app.getId());
+                        List<ConversationBlock> finalBlocks = List.of(
+                                ConversationBlock.result(
+                                        "visual_edit",
+                                        resultMeta.getStatus(),
+                                        resultMeta.getSummary(),
+                                        toResultData(resultMeta)
+                                )
+                        );
+                        conversationAssembler.addFinalBlocks(state, finalBlocks);
+                        for (int index = 0; index < state.getBlocks().size(); index++) {
+                            if (!state.getEmittedBlockIndexes().contains(index)) {
+                                sink.next(conversationAssembler.encodeBlock(state, index));
+                            }
+                        }
+                        conversationAssembler.persist(state);
+                        sink.next(conversationAssembler.encodeDone(state));
+                        sink.complete();
+                    } catch (Exception error) {
+                        log.error("可视化编辑收尾失败 | appId: {}", app.getId(), error);
+                        handleVisualEditFailure(state, sink, normalizeAiErrorMessage(error));
+                    } finally {
+                        visualEditWorkspaceService.closeSession(app.getId());
+                    }
+                })
+                .onError(error -> {
+                    log.error("可视化编辑失败 | appId: {}", app.getId(), error);
+                    handleVisualEditFailure(state, sink, normalizeAiErrorMessage(error));
+                    visualEditWorkspaceService.closeSession(app.getId());
+                })
                 .start();
+    }
 
+    private Map<String, Object> toResultData(VisualEditResult resultMeta) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("editedFilePaths", resultMeta.getEditedFilePaths());
+        data.put("success", resultMeta.isSuccess());
+        data.put("status", resultMeta.getStatus());
+        data.put("summary", resultMeta.getSummary());
+        return data;
+    }
+
+    private void handleVisualEditFailure(ConversationAssembler.AssistantTurnState state,
+                                         reactor.core.publisher.FluxSink<String> sink,
+                                         String summary) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("success", false);
+        data.put("status", "failed");
+        data.put("summary", summary);
+        data.put("editedFilePaths", List.of());
+
+        if (state.getBlocks().isEmpty() || !"result".equals(state.getBlocks().get(state.getBlocks().size() - 1).getType())) {
+            int index = conversationAssembler.addBlock(
+                    state,
+                    ConversationBlock.result("visual_edit", "failed", summary, data),
+                    null
+            );
+            sink.next(conversationAssembler.encodeBlock(state, index));
+        }
+        conversationAssembler.persist(state);
+        sink.next(conversationAssembler.encodeError(state, String.valueOf(ErrorCode.SYSTEM_ERROR.getCode()), summary));
+        sink.complete();
+    }
+
+    private String normalizeAiErrorMessage(Throwable throwable) {
+        String rawMessage = throwable == null ? null : throwable.getMessage();
+        if (StrUtil.isBlank(rawMessage)) {
+            return "AI 服务暂时不可用，请稍后重试";
+        }
+
+        String errorCode = extractAiErrorField(rawMessage, "code");
+        String providerMessage = extractAiErrorField(rawMessage, "message");
+        String normalizedErrorCode = StrUtil.blankToDefault(errorCode, "").toLowerCase(Locale.ROOT);
+
+        if (normalizedErrorCode.contains("accountoverdue")) {
+            return "AI 供应商账户已欠费，请充值或更换可用的 API Key 后重试";
+        }
+        if (normalizedErrorCode.contains("invalidendpointormodel.notfound")) {
+            return "当前配置的模型或接口不存在，请检查 modelName、baseUrl 和供应商是否匹配";
+        }
+        if (normalizedErrorCode.contains("unauthorized") || normalizedErrorCode.contains("invalidapikey")) {
+            return "AI API Key 无效或未授权，请检查配置后重试";
+        }
+        if (normalizedErrorCode.contains("ratelimit") || normalizedErrorCode.contains("toomanyrequests")) {
+            return "AI 请求过于频繁，请稍后重试";
+        }
+        if (StrUtil.isNotBlank(providerMessage)) {
+            return providerMessage;
+        }
+        return rawMessage;
+    }
+
+    private String extractAiErrorField(String rawMessage, String fieldName) {
+        if (StrUtil.isBlank(rawMessage) || !JSONUtil.isTypeJSON(rawMessage)) {
+            return null;
+        }
         try {
-            future.get(10, TimeUnit.MINUTES);
-        } catch (TimeoutException e) {
-            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "等待 AI 可视化编辑结果超时");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "等待 AI 可视化编辑结果被中断");
-        } catch (ExecutionException e) {
-            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "AI 可视化编辑失败: " + e.getCause().getMessage());
+            return JSONUtil.parseObj(rawMessage)
+                    .getJSONObject("error")
+                    .getStr(fieldName);
+        } catch (Exception ignored) {
+            return null;
         }
     }
-
-    private String decorateAssistantMessage(VisualEditResult resultMeta, String rawAssistantMessage) {
-        String status = resultMeta.getStatus();
-        String summary = resultMeta.getSummary();
-        boolean success = resultMeta.isSuccess();
-        if (success) {
-            return StrUtil.blankToDefault(rawAssistantMessage, summary);
-        }
-        if (StrUtil.isBlank(rawAssistantMessage)) {
-            return """
-                    ## 可视化编辑结果
-
-                    - 状态：%s
-                    - 摘要：%s
-                    """.formatted(status, summary).trim();
-        }
-        return """
-                %s
-
-                [系统结果]
-                - 状态：%s
-                - 摘要：%s
-                """.formatted(rawAssistantMessage, status, summary).trim();
-    }
-
-    private String buildPersistedAiResponse(StringBuilder thinkingBuilder, StringBuilder toolTraceBuilder, String assistantMessage) {
-        StringBuilder builder = new StringBuilder();
-        if (!thinkingBuilder.isEmpty()) {
-            builder.append("""
-                    <thinking>
-                    %s
-                    </thinking>
-
-                    """.formatted(thinkingBuilder));
-        }
-        if (!toolTraceBuilder.isEmpty()) {
-            builder.append(toolTraceBuilder).append("\n");
-        }
-        builder.append(StrUtil.blankToDefault(assistantMessage, "可视化编辑完成"));
-        return builder.toString().trim();
-    }
-
-    private String buildFailedAssistantMessage(String summary, VisualEditContext context, String userMessage) {
-        return """
-                ## 可视化编辑结果
-
-                - 状态：失败
-                - 诉求：%s
-                - 目标元素：`%s`
-                - 选择器：`%s`
-                - 原因：%s
-                """.formatted(
-                userMessage,
-                StrUtil.blankToDefault(context == null ? null : context.getElementTag(), "-"),
-                StrUtil.blankToDefault(
-                        context == null ? null : context.getCssSelector(),
-                        StrUtil.blankToDefault(context == null ? null : context.getDomPath(), "-")
-                ),
-                summary
-        ).trim();
-    }
-
-    /**
-     * 构造工具执行后的展示文本，与生成模式的 Markdown 代码块风格保持一致。
-     * applyEditedFiles 会解析 fileBlocks 协议，按文件路径 + 代码块展示。
-     */
-    private String buildToolExecutedDisplay(String toolName, String arguments, String result) {
-        if ("applyEditedFiles".equals(toolName)) {
-            List<ExtractedFileBlock> blocks = parseFileBlocks(arguments);
-            if (!blocks.isEmpty()) {
-                StringBuilder sb = new StringBuilder();
-                for (ExtractedFileBlock block : blocks) {
-                    String suffix = FileUtil.getSuffix(block.filePath);
-                    sb.append("[工具调用] 写入文件 ").append(block.filePath).append("\n");
-                    sb.append("```").append(suffix).append("\n");
-                    sb.append(block.content).append("\n");
-                    sb.append("```\n\n");
-                }
-                return "\n" + sb + "\n";
-            }
-        }
-        return "\n[工具调用] " + toolName + "\n```\n" + result + "\n```\n";
-    }
-
-    /**
-     * 从 applyEditedFiles 的 fileBlocks 参数中提取文件路径和内容。
-     * 格式：FILE_PATH: path\nFILE_CONTENT:\ncontent\n<<<END_FILE>>>
-     */
-    private List<ExtractedFileBlock> parseFileBlocks(String fileBlocks) {
-        List<ExtractedFileBlock> blocks = new ArrayList<>();
-        if (StrUtil.isBlank(fileBlocks)) {
-            return blocks;
-        }
-        String normalized = fileBlocks.replace("\r\n", "\n").trim();
-        int pos = 0;
-        while (pos < normalized.length()) {
-            int pathIdx = normalized.indexOf("FILE_PATH:", pos);
-            if (pathIdx < 0) break;
-            int pathEnd = normalized.indexOf('\n', pathIdx);
-            if (pathEnd < 0) break;
-            String filePath = normalized.substring(pathIdx + "FILE_PATH:".length(), pathEnd).trim();
-
-            int contentIdx = normalized.indexOf("FILE_CONTENT:", pathEnd);
-            if (contentIdx < 0) break;
-            int contentStart = normalized.indexOf('\n', contentIdx);
-            if (contentStart < 0) break;
-            contentStart++;
-
-            int endIdx = normalized.indexOf("<<<END_FILE>>>", contentStart);
-            String content;
-            if (endIdx >= 0) {
-                content = normalized.substring(contentStart, endIdx).trim();
-                pos = endIdx + "<<<END_FILE>>>".length();
-            } else {
-                content = normalized.substring(contentStart).trim();
-                pos = normalized.length();
-            }
-            blocks.add(new ExtractedFileBlock(filePath, content));
-        }
-        return blocks;
-    }
-
-    private record ExtractedFileBlock(String filePath, String content) {
-    }
-
 }

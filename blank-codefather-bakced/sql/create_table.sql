@@ -82,19 +82,21 @@ create table app
 
 
 
--- 应用对话历史表
-create table chat_history
+-- 统一会话回合表
+create table if not exists conversation_turn
 (
-    id           bigint auto_increment comment 'id' primary key,
-    appId    bigint                       not null comment '应用Id',
-    massageType varchar(32)                        null comment '消息类型user/ai',
-    message     text                               null comment '消息内容',
-    parentId bigint                                 null comment '父消息id',
-    userId       bigint                             not null comment '创建用户id',
-    createTime   datetime default CURRENT_TIMESTAMP not null comment '创建时间',
-    updateTime   datetime default CURRENT_TIMESTAMP not null on update CURRENT_TIMESTAMP comment '更新时间',
-    isDelete     tinyint  default 0                 not null comment '是否删除',
-    INDEX idx_appId (appId),         -- 提升基于应用 ID 的查询性能
-    INDEX idx_createTime (createTime) ,
-    INDEX idx_appId_createTime (appId, createTime)
-) comment '对话历史' collate = utf8mb4_unicode_ci;
+    id           bigint comment 'id' primary key,
+    app_id       bigint                             not null comment '应用Id',
+    role         varchar(32)                        not null comment '消息角色 user/assistant',
+    mode         varchar(32)                        not null comment '会话模式 chat/visual_edit',
+    content_json json                               null comment '结构化内容块',
+    plain_text   text                               null comment '可见文本投影',
+    replay_json  json                               null comment '模型回放载荷',
+    user_id      bigint                             not null comment '创建用户id',
+    created_at   datetime default CURRENT_TIMESTAMP not null comment '创建时间',
+    updated_at   datetime default CURRENT_TIMESTAMP not null on update CURRENT_TIMESTAMP comment '更新时间',
+    is_deleted   tinyint  default 0                 not null comment '是否删除',
+    INDEX idx_conversation_turn_app_id (app_id),
+    INDEX idx_conversation_turn_created_at (created_at),
+    INDEX idx_conversation_turn_app_id_created_at (app_id, created_at)
+) comment '统一对话回合' collate = utf8mb4_unicode_ci;

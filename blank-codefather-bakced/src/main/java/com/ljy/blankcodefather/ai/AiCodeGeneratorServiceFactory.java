@@ -9,7 +9,7 @@ import com.ljy.blankcodefather.ai.tools.VisualEditTool;
 import com.ljy.blankcodefather.config.RedisChatMemoryStoreConfig;
 import com.ljy.blankcodefather.exception.BusinessException;
 import com.ljy.blankcodefather.exception.ErrorCode;
-import com.ljy.blankcodefather.service.ChatHistoryService;
+import com.ljy.blankcodefather.service.ConversationTurnService;
 import dev.langchain4j.data.message.ToolExecutionResultMessage;
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.model.chat.ChatModel;
@@ -35,10 +35,6 @@ public class AiCodeGeneratorServiceFactory {
     private ChatModel chatModel;
 
     @Resource
-    @Qualifier("openAiStreamingChatModel")
-    private StreamingChatModel openAistreamingChatModel;
-
-    @Resource
     @Qualifier("reasoningStreamingChatModel")
     private StreamingChatModel reasoningStreamingChatModel;
     @Resource
@@ -46,7 +42,7 @@ public class AiCodeGeneratorServiceFactory {
 
 
     @Resource
-    private ChatHistoryService chatHistoryService;
+    private ConversationTurnService conversationTurnService;
 
     @Resource
     private FileWriteTool fileWriteTool;
@@ -117,10 +113,10 @@ public class AiCodeGeneratorServiceFactory {
 
 
         // 数据库加载历史消息
-        chatHistoryService.loadHistoryMessageToChatMemory(appId, memoryStore, MAX_MESSAGES);
+        conversationTurnService.loadReplayToChatMemory(appId, memoryStore, MAX_MESSAGES);
         return AiServices.builder(AiCodeGeneratorService.class)
                 .chatModel(chatModel)
-                .streamingChatModel(openAistreamingChatModel)
+                .streamingChatModel(reasoningStreamingChatModel)
                 .chatMemory(memoryStore)
                 .build();
     }
@@ -139,7 +135,7 @@ public class AiCodeGeneratorServiceFactory {
 
 
         // 数据库加载历史消息
-        chatHistoryService.loadHistoryMessageToChatMemory(appId, chatMemoryStore, MAX_MESSAGES);
+        conversationTurnService.loadReplayToChatMemory(appId, chatMemoryStore, MAX_MESSAGES, true);
         return switch(codeGenType){
 
             // VUE项目模式使用
@@ -160,7 +156,7 @@ public class AiCodeGeneratorServiceFactory {
             // HTML 和多文件生成使用默认模型
             case HTML, MULTI_FILE -> AiServices.builder(AiCodeGeneratorService.class)
                     .chatModel(chatModel)
-                    .streamingChatModel(openAistreamingChatModel)
+                    .streamingChatModel(reasoningStreamingChatModel)
                     .chatMemory(chatMemoryStore)
                     .build();
 
@@ -189,14 +185,10 @@ public class AiCodeGeneratorServiceFactory {
                 .maxMessages(MAX_MESSAGES)
                 .build();
 
-        chatHistoryService.loadHistoryMessageToChatMemory(appId, chatMemory, MAX_MESSAGES);
-
-        StreamingChatModel streamingModel = codeGenType == CodeGenTypeEnum.VUE_PROJECT
-                ? reasoningStreamingChatModel
-                : openAistreamingChatModel;
+        conversationTurnService.loadReplayToChatMemory(appId, chatMemory, MAX_MESSAGES, true);
 
         return AiServices.builder(AiCodeGeneratorService.class)
-                .streamingChatModel(streamingModel)
+                .streamingChatModel(reasoningStreamingChatModel)
                 .chatMemoryProvider(memoryId -> {
                     log.info("VisualEdit ChatMemoryProvider 取用, appId:{}, memoryId:{}", appId, memoryId);
                     return chatMemory;

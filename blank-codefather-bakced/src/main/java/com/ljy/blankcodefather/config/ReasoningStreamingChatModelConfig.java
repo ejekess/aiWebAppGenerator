@@ -15,6 +15,13 @@ public class ReasoningStreamingChatModelConfig {
 
     private  String baseUrl;
     private  String apiKey;
+    private String modelName;
+    private Integer maxTokens;
+    private Boolean logRequests;
+    private Boolean logResponses;
+    private Boolean returnThinking;
+    private Boolean sendThinking;
+    private String thinkingFieldName;
 
     /**
      * 推理模型,用于Vue_Project项目生成,带工具调用
@@ -22,19 +29,24 @@ public class ReasoningStreamingChatModelConfig {
 
     @Bean
     public StreamingChatModel reasoningStreamingChatModel(){
-
-        final  String modelName = "doubao-seed-2-0-mini-260215";
-        final  int maxTokens = 20480;
+        String configuredModelName = (modelName == null || modelName.isBlank()) ? "gpt-4o-mini" : modelName;
+        int configuredMaxTokens = maxTokens == null ? 8192 : maxTokens;
+        boolean configuredLogRequests = logRequests == null || logRequests;
+        boolean configuredLogResponses = logResponses == null || logResponses;
+        boolean configuredReturnThinking = returnThinking == null || returnThinking;
+        boolean configuredSendThinking = sendThinking != null && sendThinking;
+        String configuredThinkingFieldName =
+                (thinkingFieldName == null || thinkingFieldName.isBlank()) ? "reasoning_content" : thinkingFieldName;
 
         return OpenAiStreamingChatModel.builder()
                 .apiKey(apiKey)
                 .baseUrl(baseUrl)
-                .modelName(modelName)
-                .maxTokens(maxTokens)
-                // 开启推理/思考内容返回，后端再把这些分片作为独立流事件透传给前端
-                .returnThinking(true)
-                .logRequests( true)
-                .logResponses( true)
+                .modelName(configuredModelName)
+                .maxTokens(configuredMaxTokens)
+                .returnThinking(configuredReturnThinking)
+                .sendThinking(configuredSendThinking, configuredThinkingFieldName)
+                .logRequests(configuredLogRequests)
+                .logResponses(configuredLogResponses)
                 .build();
     }
 }

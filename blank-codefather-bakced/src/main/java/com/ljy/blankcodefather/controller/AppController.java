@@ -1,9 +1,6 @@
 package com.ljy.blankcodefather.controller;
 
-import cn.hutool.core.util.StrUtil;
-import cn.hutool.json.JSONUtil;
 import com.ljy.blankcodefather.annotation.AuthCheck;
-import com.ljy.blankcodefather.ai.model.message.ClientStreamMessage;
 import com.ljy.blankcodefather.constant.AppConstant;
 import com.ljy.blankcodefather.constant.UserConstant;
 import com.ljy.blankcodefather.exception.BaseResponse;
@@ -12,12 +9,12 @@ import com.ljy.blankcodefather.exception.ErrorCode;
 import com.ljy.blankcodefather.exception.ResultUtils;
 import com.ljy.blankcodefather.exception.ThrowUtils;
 import com.ljy.blankcodefather.model.dto.app.*;
+import com.ljy.blankcodefather.model.dto.conversation.ConversationStreamRequest;
 import com.ljy.blankcodefather.model.entity.User;
 import com.ljy.blankcodefather.service.UserService;
 import com.ljy.blankcodefather.service.ProjectDownloadService;
 import com.mybatisflex.core.paginate.Page;
 import org.springframework.http.MediaType;
-import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.web.bind.annotation.*;
 import com.ljy.blankcodefather.model.entity.App;
 import com.ljy.blankcodefather.service.AppService;
@@ -25,11 +22,9 @@ import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
 
 import java.io.File;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 应用 控制层。
@@ -201,22 +196,12 @@ public class AppController {
         return ResultUtils.success(appService.getAppVO(app));
     }
 
-    @GetMapping(value = "/chat/gen/code", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public Flux<ServerSentEvent<String>> chatGenCode(@RequestParam Long appId, @RequestParam String message, HttpServletRequest request) {
-        ThrowUtils.throwIf(appId == null || appId <= 0, ErrorCode.PARAM_ERROR, "应用ID无效");
-        ThrowUtils.throwIf(StrUtil.isBlank(message), ErrorCode.PARAM_ERROR, "用户消息不能为空");
+    @PostMapping(value = "/chat/stream", produces = MediaType.APPLICATION_NDJSON_VALUE)
+    public Flux<String> chatStream(@RequestBody ConversationStreamRequest streamRequest, HttpServletRequest request) {
+        ThrowUtils.throwIf(streamRequest == null, ErrorCode.PARAM_ERROR, "请求参数为空");
+        ThrowUtils.throwIf(streamRequest.getAppId() == null || streamRequest.getAppId() <= 0, ErrorCode.PARAM_ERROR, "应用ID无效");
         User loginUser = userService.getLoginUser(request);
-        Flux<String> codeStream = appService.chatToGenCode(appId, message, loginUser);
-
-        // Flux转换为SSE
-        return codeStream.map(
-                        chunk -> {
-                            String jsonData = wrapStreamChunk(chunk);
-                            return ServerSentEvent.<String>builder().data(jsonData).build();
-                        })
-                .concatWith(Mono.just(
-                        ServerSentEvent.<String>builder().event("done").data("").build()
-                ));
+        return appService.chatStream(streamRequest, loginUser);
     }
 
 
@@ -257,16 +242,4 @@ public class AppController {
         projectDownloadService.downloadProjectAsZip(sourceDirPath, downloadFileName, response);
     }
 
-    /**
-     * 兼容两类流分片：
-     * 1. 普通文本分片：继续包装成 { d: "..." }
-     * 2. 结构化分片：后端已提前编码好，直接透传给前端
-     */
-    private String wrapStreamChunk(String chunk) {
-        if (StrUtil.startWith(chunk, ClientStreamMessage.PREFIX)) {
-            return StrUtil.removePrefix(chunk, ClientStreamMessage.PREFIX);
-        }
-        Map<String, String> wrap = Map.of("d", chunk);
-        return JSONUtil.toJsonStr(wrap);
-    }
 }

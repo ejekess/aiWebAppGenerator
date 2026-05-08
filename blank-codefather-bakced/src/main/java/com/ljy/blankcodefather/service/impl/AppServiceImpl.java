@@ -7,28 +7,37 @@ import cn.hutool.core.util.RandomUtil;
 import cn.hutool.core.util.StrUtil;
 import com.ljy.blankcodefather.ai.codeType.AiCodeGenTypeRoutingFacade;
 import com.ljy.blankcodefather.ai.AiCodeGeneratorFacade;
-import com.ljy.blankcodefather.ai.model.core.handler.StreamHandlerExecutor;
+import com.ljy.blankcodefather.ai.conversation.ConversationAssembler;
+import com.ljy.blankcodefather.ai.conversation.ToolDisplayFormatter;
 import com.ljy.blankcodefather.ai.model.enums.CodeGenTypeEnum;
-import com.ljy.blankcodefather.ai.model.parse.VisualEditMessageParser;
+import com.ljy.blankcodefather.ai.model.core.builder.VueProjectBuilder;
 import com.ljy.blankcodefather.constant.AppConstant;
 import com.ljy.blankcodefather.constant.UserConstant;
 import com.ljy.blankcodefather.exception.BusinessException;
 import com.ljy.blankcodefather.exception.ErrorCode;
 import com.ljy.blankcodefather.exception.ThrowUtils;
 import com.ljy.blankcodefather.model.dto.app.*;
-import com.ljy.blankcodefather.model.dto.app.visual.VisualEditMessageParseResult;
+import com.ljy.blankcodefather.model.dto.app.visual.VisualEditContext;
+import com.ljy.blankcodefather.model.dto.conversation.ConversationBlock;
+import com.ljy.blankcodefather.model.dto.conversation.ConversationBlockTypeEnum;
+import com.ljy.blankcodefather.model.dto.conversation.ConversationModeEnum;
+import com.ljy.blankcodefather.model.dto.conversation.ConversationRoleEnum;
+import com.ljy.blankcodefather.model.dto.conversation.ConversationStreamRequest;
+import com.ljy.blankcodefather.model.dto.conversation.ReplayPart;
+import com.ljy.blankcodefather.model.dto.conversation.ReplayTurn;
 import com.ljy.blankcodefather.model.dto.user.UserVO;
 import com.ljy.blankcodefather.model.entity.User;
-import com.ljy.blankcodefather.model.enums.MessageTypeEnum;
-import com.ljy.blankcodefather.service.ChatHistoryService;
+import com.ljy.blankcodefather.service.ConversationTurnService;
 import com.ljy.blankcodefather.service.UserService;
 import com.ljy.blankcodefather.service.VisualEditService;
 import com.ljy.blankcodefather.service.cover.DeployCoverAsyncService;
+import com.ljy.blankcodefather.utils.VisualEditPromptComposer;
 import com.mybatisflex.core.query.QueryWrapper;
 import com.mybatisflex.spring.service.impl.ServiceImpl;
 import com.ljy.blankcodefather.model.entity.App;
 import com.ljy.blankcodefather.mapper.AppMapper;
 import com.ljy.blankcodefather.service.AppService;
+import dev.langchain4j.service.TokenStream;
 import jakarta.annotation.Resource;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
@@ -53,17 +62,22 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App>  implements AppS
     private AiCodeGenTypeRoutingFacade aiCodeGenTypeRoutingFacade;
 
     @Resource
-    private ChatHistoryService chatHistoryService;
-
-
-    @Resource
-    StreamHandlerExecutor streamHandlerExecutor;
+    private ConversationTurnService conversationTurnService;
 
     @Resource
     private VisualEditService visualEditService;
 
     @Resource
-    private VisualEditMessageParser visualEditMessageParser;
+    private ConversationAssembler conversationAssembler;
+
+    @Resource
+    private ToolDisplayFormatter toolDisplayFormatter;
+
+    @Resource
+    private VueProjectBuilder vueProjectBuilder;
+
+    @Resource
+    private VisualEditPromptComposer visualEditPromptComposer;
 
     /**
      * 封面生成单独放在异步服务里：
@@ -142,7 +156,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App>  implements AppS
         if (!oldApp.getUserId().equals(loginUser.getId()) && !UserConstant.ADMIN_ROLE.equals(loginUser.getUserRole())) {
             throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
         }
-        chatHistoryService.deleteChatHistoryByAppId(id);
+        conversationTurnService.deleteByAppId(id);
         return this.removeById(id);
     }
 
@@ -235,41 +249,42 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App>  implements AppS
     }
 
     @Override
-    public Flux<String> chatToGenCode(Long appId, String message, User loginUser) {
+    public Flux<String> chatStream(ConversationStreamRequest request, User loginUser) {
+        Long appId = request.getAppId();
         ThrowUtils.throwIf(appId == null || appId <= 0, ErrorCode.PARAM_ERROR, "应用Id不能为空");
-        ThrowUtils.throwIf(StrUtil.isBlank(message), ErrorCode.PARAM_ERROR, "用户消息不能为空");
+        ThrowUtils.throwIf(loginUser == null, ErrorCode.NOT_LOGIN_ERROR);
         App app = this.getById(appId);
-
-        Long userId = loginUser.getId();
         ThrowUtils.throwIf(app == null, ErrorCode.NOT_FOUND_ERROR);
-        if(!app.getUserId().equals(loginUser.getId()))
-        {
-           throw  new BusinessException(ErrorCode.NO_AUTH_ERROR);
+        if (!app.getUserId().equals(loginUser.getId())) {
+            throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
         }
 
-        // 协议解析: visualEdit - 是否是编辑组件操作, invalid - 如果协议存在, 是否为有效编辑协议
-        VisualEditMessageParseResult parseResult = visualEditMessageParser.parse(message);
+        ConversationModeEnum mode = ConversationModeEnum.getByValue(request.getMode());
+        ThrowUtils.throwIf(mode == null, ErrorCode.PARAM_ERROR, "会话模式错误");
+        List<ConversationBlock> requestBlocks = Optional.ofNullable(request.getBlocks()).orElse(List.of());
+        String userMessage = extractUserText(requestBlocks);
+        ThrowUtils.throwIf(StrUtil.isBlank(userMessage), ErrorCode.PARAM_ERROR, "用户消息不能为空");
 
-
-        if (parseResult.invalid()) {
-            throw new BusinessException(ErrorCode.PARAM_ERROR, parseResult.errorMessage());
-        }
-
-        // 组件操作
-        if (parseResult.visualEdit()) {
-            chatHistoryService.addChatHistory(
-                    appId, MessageTypeEnum.USER.getValue(), message, null, userId);
-            return visualEditService.editAppComponent(app, parseResult.context(), parseResult.cleanUserMessage(), loginUser);
-        }
-
-        Long userMessageId = chatHistoryService.addChatHistory(appId, MessageTypeEnum.USER.getValue(), message, null, userId);
         CodeGenTypeEnum codeGenTypeEnum = CodeGenTypeEnum.getEnumByValue(app.getCodeGenType());
+        ThrowUtils.throwIf(codeGenTypeEnum == null, ErrorCode.SYSTEM_ERROR, "应用代码类型不存在");
 
-        // 调用ai生成代码 -> 流式
-        Flux<String> code = aiCodeGeneratorFacade.generateAndSaveCodeStream(message, codeGenTypeEnum, appId, userMessageId, userId);
+        VisualEditContext visualEditContext = null;
+        if (mode == ConversationModeEnum.VISUAL_EDIT) {
+            visualEditContext = extractVisualEditContext(requestBlocks);
+            ThrowUtils.throwIf(visualEditContext == null, ErrorCode.PARAM_ERROR, "缺少页面片段上下文");
+            visualEditContext.setCodeGenType(codeGenTypeEnum.getValue());
+        }
 
-        // 调用流处理器处理流: 包括 持久化数据库, 编译vue项目, 包装成特定格式并返回给前端
-        return streamHandlerExecutor.doExecute(code, chatHistoryService, appId, loginUser, codeGenTypeEnum);
+        saveUserTurn(appId, loginUser.getId(), mode, requestBlocks, userMessage, visualEditContext, codeGenTypeEnum);
+
+        if (mode == ConversationModeEnum.VISUAL_EDIT) {
+            return visualEditService.editAppComponent(app, visualEditContext, userMessage, loginUser);
+        }
+
+        return switch (codeGenTypeEnum) {
+            case HTML, MULTI_FILE -> streamTextConversation(appId, loginUser.getId(), codeGenTypeEnum, userMessage);
+            case VUE_PROJECT -> streamVueProjectConversation(appId, loginUser.getId(), userMessage);
+        };
     }
 
 
@@ -351,5 +366,159 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App>  implements AppS
             return distDir;
         }
         return sourceDir;
+    }
+
+    private void saveUserTurn(Long appId, Long userId, ConversationModeEnum mode, List<ConversationBlock> requestBlocks,
+                              String userMessage, VisualEditContext visualEditContext, CodeGenTypeEnum codeGenTypeEnum) {
+        List<ConversationBlock> blocks = new ArrayList<>();
+        blocks.add(ConversationBlock.text(userMessage));
+        if (mode == ConversationModeEnum.VISUAL_EDIT && visualEditContext != null) {
+            blocks.add(ConversationBlock.context("visual_edit_selection", convertContextToMap(visualEditContext)));
+        }
+        ReplayTurn replayTurn = new ReplayTurn();
+        replayTurn.setRole(ConversationRoleEnum.USER.getValue());
+        if (mode == ConversationModeEnum.VISUAL_EDIT && visualEditContext != null) {
+            replayTurn.getParts().add(ReplayPart.text(
+                    visualEditPromptComposer.buildModelPrompt(codeGenTypeEnum, visualEditContext, userMessage)
+            ));
+        } else {
+            replayTurn.getParts().add(ReplayPart.text(userMessage));
+        }
+        conversationTurnService.addTurn(null, appId, ConversationRoleEnum.USER, mode, blocks, replayTurn, userId);
+    }
+
+    private Flux<String> streamTextConversation(Long appId, Long userId, CodeGenTypeEnum codeGenTypeEnum, String userMessage) {
+        Flux<String> textStream = aiCodeGeneratorFacade.generateAndSaveCodeTextStream(userMessage, codeGenTypeEnum, appId);
+        return Flux.create(sink -> {
+            ConversationAssembler.AssistantTurnState state = conversationAssembler.beginAssistantTurn(appId, userId, ConversationModeEnum.CHAT);
+            sink.next(conversationAssembler.encodeStart(state));
+            int textIndex = conversationAssembler.ensureStreamingBlock(state, ConversationBlockTypeEnum.TEXT);
+            sink.next(conversationAssembler.encodeBlock(state, textIndex));
+            textStream.subscribe(chunk -> {
+                        conversationAssembler.appendDelta(state, textIndex, chunk);
+                        sink.next(conversationAssembler.encodeDelta(state, textIndex, chunk));
+                    },
+                    error -> handleAssistantError(state, sink, error.getMessage(), false),
+                    () -> {
+                        conversationAssembler.persist(state);
+                        sink.next(conversationAssembler.encodeDone(state));
+                        sink.complete();
+                    });
+        });
+    }
+
+    private Flux<String> streamVueProjectConversation(Long appId, Long userId, String userMessage) {
+        TokenStream tokenStream = aiCodeGeneratorFacade.generateVueProjectCodeStream(appId, userMessage);
+        return Flux.create(sink -> {
+            ConversationAssembler.AssistantTurnState state = conversationAssembler.beginAssistantTurn(appId, userId, ConversationModeEnum.CHAT);
+            sink.next(conversationAssembler.encodeStart(state));
+            tokenStream.onPartialResponse(partialResponse -> {
+                        int textIndex = conversationAssembler.ensureStreamingBlock(state, ConversationBlockTypeEnum.TEXT);
+                        if (!state.getEmittedBlockIndexes().contains(textIndex)) {
+                            sink.next(conversationAssembler.encodeBlock(state, textIndex));
+                        }
+                        conversationAssembler.appendDelta(state, textIndex, partialResponse);
+                        sink.next(conversationAssembler.encodeDelta(state, textIndex, partialResponse));
+                    })
+                    .onPartialThinking(partialThinking -> {
+                        int thinkingIndex = conversationAssembler.ensureStreamingBlock(state, ConversationBlockTypeEnum.THINKING);
+                        if (!state.getEmittedBlockIndexes().contains(thinkingIndex)) {
+                            sink.next(conversationAssembler.encodeBlock(state, thinkingIndex));
+                        }
+                        String delta = partialThinking.text();
+                        conversationAssembler.appendDelta(state, thinkingIndex, delta);
+                        sink.next(conversationAssembler.encodeDelta(state, thinkingIndex, delta));
+                    })
+                    .beforeToolExecution(before -> {
+                        int index = conversationAssembler.addBlock(
+                                state,
+                                ConversationBlock.toolCall(before.request().id(), before.request().name(), before.request().arguments()),
+                                ReplayPart.toolCall(before.request().id(), before.request().name(), before.request().arguments())
+                        );
+                        sink.next(conversationAssembler.encodeBlock(state, index));
+                    })
+                    .onToolExecuted(execution -> {
+                        String rendered = toolDisplayFormatter.renderToolResult(
+                                execution.request().name(),
+                                execution.request().arguments(),
+                                execution.result()
+                        );
+                        int index = conversationAssembler.addBlock(
+                                state,
+                                ConversationBlock.toolResult(execution.request().id(), rendered),
+                                ReplayPart.toolResult(execution.request().id(), rendered)
+                        );
+                        sink.next(conversationAssembler.encodeBlock(state, index));
+                    })
+                    .onCompleteResponse(response -> {
+                        String filePath = AppConstant.CODE_OUTPUT_ROOT_DIR + "/vue_project_" + appId;
+                        vueProjectBuilder.buildProjectAsync(filePath);
+                        conversationAssembler.persist(state);
+                        sink.next(conversationAssembler.encodeDone(state));
+                        sink.complete();
+                    })
+                    .onError(error -> handleAssistantError(state, sink, error.getMessage(), false))
+                    .start();
+        });
+    }
+
+    private void handleAssistantError(ConversationAssembler.AssistantTurnState state, reactor.core.publisher.FluxSink<String> sink,
+                                      String rawMessage, boolean visualEdit) {
+        String errorMessage = StrUtil.blankToDefault(rawMessage, visualEdit ? "页面片段修改失败" : "生成失败");
+        if (visualEdit) {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("success", false);
+            int index = conversationAssembler.addBlock(
+                    state,
+                    ConversationBlock.result("visual_edit", "failed", errorMessage, data),
+                    null
+            );
+            sink.next(conversationAssembler.encodeBlock(state, index));
+        } else {
+            int textIndex = conversationAssembler.ensureStreamingBlock(state, ConversationBlockTypeEnum.TEXT);
+            if (!state.getEmittedBlockIndexes().contains(textIndex)) {
+                sink.next(conversationAssembler.encodeBlock(state, textIndex));
+            }
+            conversationAssembler.appendDelta(state, textIndex, errorMessage);
+            sink.next(conversationAssembler.encodeDelta(state, textIndex, errorMessage));
+        }
+        conversationAssembler.persist(state);
+        sink.next(conversationAssembler.encodeError(state, String.valueOf(ErrorCode.SYSTEM_ERROR.getCode()), errorMessage));
+        sink.complete();
+    }
+
+    private String extractUserText(List<ConversationBlock> blocks) {
+        return blocks.stream()
+                .filter(block -> block != null && ConversationBlockTypeEnum.TEXT.getValue().equals(block.getType()))
+                .map(ConversationBlock::getText)
+                .filter(StrUtil::isNotBlank)
+                .findFirst()
+                .orElse(null);
+    }
+
+    private VisualEditContext extractVisualEditContext(List<ConversationBlock> blocks) {
+        ConversationBlock contextBlock = blocks.stream()
+                .filter(block -> block != null && ConversationBlockTypeEnum.CONTEXT.getValue().equals(block.getType()))
+                .findFirst()
+                .orElse(null);
+        if (contextBlock == null || contextBlock.getData() == null || contextBlock.getData().isEmpty()) {
+            return null;
+        }
+        return BeanUtil.toBean(contextBlock.getData(), VisualEditContext.class);
+    }
+
+    private Map<String, Object> convertContextToMap(VisualEditContext context) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("elementTag", context.getElementTag());
+        data.put("elementText", context.getElementText());
+        data.put("cssSelector", context.getCssSelector());
+        data.put("domPath", context.getDomPath());
+        data.put("outerHtml", context.getOuterHtml());
+        data.put("containerSelector", context.getContainerSelector());
+        data.put("containerTextSummary", context.getContainerTextSummary());
+        data.put("pagePath", context.getPagePath());
+        data.put("codeGenType", context.getCodeGenType());
+        data.put("sourceFilePath", context.getSourceFilePath());
+        return data;
     }
 }

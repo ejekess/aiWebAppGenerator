@@ -11,7 +11,7 @@ import java.util.Map;
 
 public class MyBatisCodeGenerator {
 
-    private static final String[] TABLE_NAMES = {"chat_history"};
+    private static final String[] TABLE_NAMES = {"conversation_turn"};
 
     public static void main(String[] args) {
 
@@ -43,7 +43,7 @@ public class MyBatisCodeGenerator {
         globalConfig.getPackageConfig()
                 .setBasePackage("com.ljy.blankcodefather.genresult");
         globalConfig.getStrategyConfig().setGenerateTable(TABLE_NAMES)
-                .setLogicDeleteColumn("isDelete");
+                .setLogicDeleteColumn("is_deleted");
 
         // 设置生成entity 并启用lombok
         globalConfig.enableEntity().setWithLombok(true).setJdkVersion(21);
