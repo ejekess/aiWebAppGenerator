@@ -1,212 +1,296 @@
-# Blank CodeFather - AI 网页代码生成与可视化编辑平台
+# Blank CodeFather
 
-> 一句话描述：通过自然语言对话，让 AI 帮你生成网页应用，并支持在实时预览中点选元素进行可视化修改。
+Blank CodeFather 是一个 AI 网页代码生成与可视化编辑平台。用户通过自然语言描述需求，系统生成 HTML、多文件网页或 Vue 项目，并支持在实时预览中点选页面元素进行二次编辑。
 
-## 核心功能
+## 核心能力
 
 | 功能 | 说明 |
-|------|------|
-| **AI 对话生成代码** | 输入自然语言描述，AI 自动生成 HTML / 多文件网页 / Vue 项目 |
-| **流式响应展示** | AI 思考过程、工具调用、代码输出全部流式展示，体验丝滑 |
-| **实时预览** | 生成后立即在右侧预览网页效果 |
-| **可视化编辑** | 在预览页面中点选任意元素，直接发送修改指令 |
-| **多项目类型支持** | 支持 HTML 单页、多文件网页、Vue 3 完整项目 |
-| **自动部署预览** | Vue 项目自动构建，生成可分享的静态部署链接 |
+| --- | --- |
+| AI 对话生成 | 通过自然语言生成 HTML / 多文件网页 / Vue 项目 |
+| 流式输出 | 使用 `POST /app/chat/stream` + NDJSON 保留打字机效果 |
+| 结构化对话历史 | 使用 `conversation_turn` 存储 `ContentBlock[]`、摘要文本和模型回放数据 |
+| 实时预览 | 生成代码后通过 iframe 预览页面效果 |
+| 可视化编辑 | 在 iframe 中点选元素，前端提交结构化上下文，AI 调用工具修改文件 |
+| 静态部署 | 将生成代码部署到本地静态目录，并返回可访问链接 |
+| 封面生成 | 部署后异步截图并上传 COS，回填应用封面 |
 
 ## 技术栈
 
 ### 后端
-| 技术 | 版本 | 用途 |
-|------|------|------|
-| Spring Boot | 3.5.11 | Web 框架 |
-| Java | 21 | 运行语言 |
-| LangChain4j | 1.10.0 | AI 服务编排（兼容任意 OpenAI API 接口） |
-| MyBatis-Flex | 1.11.0 | ORM 框架 |
-| MySQL | 8.x | 主数据库 |
-| Redis | - | 会话缓存、AI 对话记忆 |
-| Selenium | 4.35.0 | 封面截图 |
-| 腾讯云 COS | - | 静态资源存储 |
+
+| 技术 | 用途 |
+| --- | --- |
+| Java 21 | 后端运行环境 |
+| Spring Boot 3 | Web 框架 |
+| LangChain4j 1.10.0 | AI 服务编排、流式响应、工具调用、ChatMemory |
+| MyBatis-Flex | ORM |
+| MySQL | 应用、用户、对话历史存储 |
+| Redis | LangChain4j ChatMemory 缓存 |
+| Selenium | 部署封面截图 |
+| 腾讯云 COS | 封面图片存储 |
 
 ### 前端
-| 技术 | 版本 | 用途 |
-|------|------|------|
-| Vue 3 | 3.5.17 | 框架 |
-| TypeScript | 5.8 | 类型系统 |
-| Vite | 7.x | 构建工具 |
-| Ant Design Vue | 4.2.6 | UI 组件库 |
-| Pinia | 3.0.3 | 状态管理 |
-| Markdown-it + Highlight.js | - | Markdown 渲染与代码高亮 |
+
+| 技术 | 用途 |
+| --- | --- |
+| Vue 3 | 前端框架 |
+| TypeScript | 类型系统 |
+| Vite | 开发和构建 |
+| Ant Design Vue | UI 组件 |
+| Pinia | 全局状态 |
+| Markdown-it / Highlight.js | AI 回复渲染和代码高亮 |
 
 ## 项目结构
 
-```
+```text
 blank-codefather/
-├── blank-codefather-bakced/          # 后端（Spring Boot）
-│   ├── src/main/java/                # Java 源码
-│   │   └── com/ljy/blankcodefather/
-│   │       ├── ai/                   # AI 服务层
-│   │       │   ├── AiCodeGeneratorService.java      # AI 对话服务
-│   │       │   ├── AiCodeGeneratorServiceFactory.java # 服务工厂（缓存）
-│   │       │   ├── tools/            # AI 工具（文件写入、可视化编辑工具）
-│   │       │   ├── model/            # 消息模型、解析器、保存器
-│   │       │   └── codeType/         # 代码类型路由
-│   │       ├── controller/           # REST API 控制器
-│   │       ├── service/              # 业务逻辑层
-│   │       │   ├── impl/             # 实现类
-│   │       │   │   ├── VisualEditServiceImpl.java      # 可视化编辑编排
-│   │       │   │   └── VisualEditWorkspaceService.java # 工作区管理
-│   │       │   └── cover/            # 封面部署服务
-│   │       ├── config/               # 配置类
-│   │       └── model/                # 实体、DTO、枚举
+├── blank-codefather-bakced/          # Spring Boot 后端
+│   ├── src/main/java/com/ljy/blankcodefather/
+│   │   ├── ai/                       # LangChain4j 服务、工具、代码生成
+│   │   ├── controller/               # REST / NDJSON 流式接口
+│   │   ├── service/                  # 应用、对话、可视化编辑、部署业务
+│   │   ├── model/                    # Entity / DTO / VO
+│   │   ├── config/                   # 模型、Redis、COS、MVC 配置
+│   │   └── utils/                    # Prompt 和通用工具
 │   ├── src/main/resources/
-│   │   ├── application.yml           # 主配置文件（已脱敏）
-│   │   ├── mapper/                   # MyBatis XML
-│   │   └── prompt/                   # AI 系统提示词
-│   └── pom.xml
+│   │   ├── application.yml
+│   │   ├── application-local.yml
+│   │   └── prompt/
+│   ├── sql/create_table.sql
+│   └── README.md                     # 后端详细架构文档
 │
-├── blank-codefather-fronted/         # 前端（Vue 3）
+├── blank-codefather-fronted/         # Vue 3 前端
 │   ├── src/
-│   │   ├── app/                      # 核心页面
-│   │   │   └── AppChatPage.vue       # 主聊天/预览/编辑页面
-│   │   ├── api/                      # API 接口
-│   │   ├── components/               # 通用组件
-│   │   └── router/                   # 路由配置
-│   ├── .env.example                  # 环境变量示例
-│   └── package.json
+│   │   ├── app/AppChatPage.vue       # 对话、预览、可视化编辑主页面
+│   │   ├── api/                      # 后端接口封装
+│   │   ├── admin/                    # 管理端页面
+│   │   ├── components/
+│   │   ├── router/
+│   │   └── stores/
+│   └── README.md
 │
-└── README.md
+└── README.md                         # 项目总览
 ```
 
-## 快速开始
+## 当前数据流
 
-### 1. 克隆项目
+```mermaid
+flowchart LR
+  User["用户"] --> FE["Vue 前端"]
+  FE --> AppApi["/app"]
+  FE --> ConvApi["/conversationTurn"]
+  AppApi --> AppService["AppServiceImpl"]
+  AppService --> AI["LangChain4j AiService"]
+  AI --> Tools["FileWriteTool / VisualEditTool"]
+  AppService --> Assembler["ConversationAssembler"]
+  Assembler --> ConvDB[("conversation_turn")]
+  AppService --> AppDB[("app")]
+  AI --> CodeDir["tmp/code_output"]
+  AppService --> DeployDir["tmp/code_deploy"]
+  DeployDir --> Static["/static/{deployKey}/**"]
+  Static --> FE
+  AI --> Redis[("Redis chat:memory:{appId}")]
+```
+
+关键边界：
+
+- `conversation_turn.content_json` 是前端历史展示的事实源。
+- `conversation_turn.plain_text` 用于列表、搜索和摘要。
+- `conversation_turn.replay_json` 用于模型多轮回放。
+- 生成代码不存数据库，写入 `tmp/code_output/`。
+- 部署后的静态资源来自 `tmp/code_deploy/{deployKey}`。
+
+## 统一对话协议
+
+旧协议已经废弃：
+
+- `GET /app/chat/gen/code`
+- EventSource / SSE 事件流
+- `[BC_VISUAL_EDIT]...[/BC_VISUAL_EDIT]` 字符串协议
+- `chat_history.message`
+
+当前统一接口：
+
+```http
+POST /app/chat/stream
+Content-Type: application/json
+Accept: application/x-ndjson
+```
+
+请求示例：
+
+```json
+{
+  "appId": "410383694467371008",
+  "mode": "visual_edit",
+  "blocks": [
+    { "type": "text", "text": "把标题改成红色" },
+    {
+      "type": "context",
+      "kind": "visual_edit_selection",
+      "data": {
+        "elementTag": "h1",
+        "cssSelector": ".hero-title",
+        "sourceFilePath": "src/App.vue"
+      }
+    }
+  ]
+}
+```
+
+流式返回是 NDJSON，每一行一个 frame：
+
+```json
+{"type":"start","turnId":"...","role":"assistant","mode":"chat"}
+{"type":"block","turnId":"...","index":0,"block":{"type":"text","text":""}}
+{"type":"delta","turnId":"...","index":0,"text":"正在生成"}
+{"type":"done","turnId":"..."}
+```
+
+`delta` 只追加到 `text` / `thinking` block，用于打字机效果。工具调用、工具结果和可视化编辑结果使用完整 `block` 返回。
+
+## 可视化编辑
+
+可视化编辑仍保留 iframe `postMessage` 桥接，但聊天内容不再拼接字符串协议。
+
+```mermaid
+sequenceDiagram
+  participant I as Preview iframe
+  participant FE as AppChatPage.vue
+  participant BE as VisualEditServiceImpl
+  participant AI as LangChain4j AiService
+  participant Tool as VisualEditTool
+  participant FS as Project files
+
+  I->>FE: BC_VISUAL_ELEMENT_SELECTED
+  FE->>BE: POST /app/chat/stream mode=visual_edit blocks[text + context]
+  BE->>AI: Prompt + visual context
+  AI->>Tool: tool call
+  Tool->>FS: update files
+  BE-->>FE: NDJSON thinking/tool/text/result frames
+```
+
+保留的 iframe bridge 事件：
+
+- `BC_VISUAL_EDIT_BRIDGE_READY`
+- `BC_VISUAL_EDIT_MODE`
+- `BC_VISUAL_ELEMENT_SELECTED`
+
+## Thinking 模型说明
+
+流式生成和可视化编辑统一使用后端的 `reasoningStreamingChatModel` 配置。
+
+`application-local.yml` 中需要关注：
+
+```yaml
+langchain4j:
+  open-ai:
+    streaming-chat-model:
+      model-name: ...
+      return-thinking: true
+      send-thinking: true
+      thinking-field-name: reasoning_content
+```
+
+说明：
+
+- `return-thinking`：接收供应商返回的推理内容。
+- `send-thinking`：后续请求把历史 thinking 重新发回供应商。
+- `thinking-field-name`：OpenAI 兼容供应商的推理字段名，DeepSeek 类接口通常是 `reasoning_content`。
+
+如果出现：
+
+```text
+The `reasoning_content` in the thinking mode must be passed back to the API.
+```
+
+优先处理：
+
+1. 确认 `send-thinking: true`。
+2. 清理 Redis：`chat:memory:{appId}`。
+3. 重启后端，清掉 Caffeine 中旧的 `AiService` 实例。
+4. 确认历史中没有缺少 thinking 的脏 assistant replay。
+
+## 快速启动
+
+### 环境要求
+
+- Java 21+
+- Node.js 18+
+- MySQL 8+
+- Redis
+- npm / pnpm
+
+### 初始化数据库
+
+执行：
 
 ```bash
-git clone https://github.com/ejekess/aiWebAppGenerator.git
-cd aiWebAppGenerator
+cd blank-codefather-bakced
+mysql -u root -p < sql/create_table.sql
 ```
 
-### 2. 环境准备
-
-- **Java 21+**
-- **Node.js 18+**
-- **MySQL 8.x**
-- **Redis**
-- **npm / pnpm**（前端）
-
-### 3. 数据库初始化
-
-执行 `blank-codefather-bakced/sql/create_table.sql` 创建表结构。
-
-### 4. 配置环境变量
-
-复制后端配置文件中的占位符，替换为你的真实配置：
-
-```bash
-# Linux / macOS
-export MYSQL_PASSWORD="your_mysql_password"
-export LLM_API_KEY="your_llm_api_key"
-export COS_SECRET_ID="your_cos_secret_id"
-export COS_SECRET_KEY="your_cos_secret_key"
-
-# Windows PowerShell
-$env:MYSQL_PASSWORD="your_mysql_password"
-$env:LLM_API_KEY="your_llm_api_key"
-```
-
-或在 `application.yml` 中直接填写（仅本地开发，不要提交到仓库）。
-
-### 5. 启动后端
+### 启动后端
 
 ```bash
 cd blank-codefather-bakced
 ./mvnw spring-boot:run
-# 或 Windows: .\mvnw.cmd spring-boot:run
 ```
 
-后端默认运行在 `http://localhost:8123/api`
+Windows：
 
-### 6. 启动前端
+```powershell
+cd blank-codefather-bakced
+.\mvnw.cmd spring-boot:run
+```
+
+默认 API 地址：
+
+```text
+http://localhost:8123/api
+```
+
+### 启动前端
 
 ```bash
 cd blank-codefather-fronted
-cp .env.example .env.local
-# 编辑 .env.local 中的 API 地址（如有需要）
 npm install
 npm run dev
 ```
 
-前端默认运行在 `http://localhost:5173`
+默认前端地址：
 
-## 配置说明
-
-### 后端关键配置项
-
-`blank-codefather-bakced/src/main/resources/application.yml`：
-
-| 配置项 | 环境变量 | 说明 |
-|--------|----------|------|
-| `spring.datasource.password` | `MYSQL_PASSWORD` | MySQL 密码 |
-| `langchain4j.open-ai.chat-model.api-key` | `LLM_API_KEY` | 大模型 API Key（支持 OpenAI / 豆包 / DeepSeek 等兼容接口） |
-| `langchain4j.open-ai.chat-model.base-url` | `LLM_BASE_URL` | 模型服务地址 |
-| `langchain4j.open-ai.chat-model.model-name` | `LLM_MODEL_NAME` | 模型名称 |
-| `cos.client.secret-id` | `COS_SECRET_ID` | 腾讯云 COS SecretId |
-| `cos.client.secret-key` | `COS_SECRET_KEY` | 腾讯云 COS SecretKey |
-| `cos.client.host` | `COS_HOST` | COS 访问域名 |
-| `app.screenshot.base-url` | `SCREENSHOT_BASE_URL` | 截图服务预览地址 |
-
-### 前端环境变量
-
-`blank-codefather-fronted/.env.local`：
-
-| 配置项 | 默认值 | 说明 |
-|--------|--------|------|
-| `VITE_API_BASE_URL` | `http://localhost:8123/api` | 后端 API 地址 |
-| `VITE_APP_PREVIEW_BASE_URL` | `http://localhost:8123/api/static` | 预览资源地址 |
-| `VITE_APP_DEPLOY_BASE_URL` | `http://localhost` | 部署预览基础地址 |
-
-## 核心架构
-
-### AI 代码生成流程
-
-```
-用户输入 → AiCodeGenTypeRoutingFacade 路由代码类型
-    → AiCodeGeneratorService AI 对话（LangChain4j）
-    → CodeParser 解析代码块
-    → CodeFileSaver 保存文件
-    → VueProjectBuilder 构建（Vue 项目）
-    → StaticResourceController 提供静态预览
+```text
+http://localhost:5173
 ```
 
-### 可视化编辑流程
+## 关键接口
 
-```
-用户点选 iframe 元素 → VisualEditMessageParser 解析协议
-    → VisualEditServiceImpl 编排 AI 编辑流程
-    → VisualEditTool 工具链（读取/写入/构建/回滚）
-    → VisualEditWorkspaceService 工作区管理
-    → 自动构建 → 刷新预览
-```
+| 接口 | 说明 |
+| --- | --- |
+| `POST /app/add` | 创建应用 |
+| `GET /app/get/vo` | 获取应用详情 |
+| `POST /app/chat/stream` | 统一聊天 / 生成 / 可视化编辑流式接口 |
+| `GET /conversationTurn/app/{appId}` | 获取应用对话历史 |
+| `POST /conversationTurn/admin/list/page/vo` | 管理端分页查询对话 |
+| `POST /app/deploy` | 部署应用 |
+| `GET /app/download/{appId}` | 下载生成代码 |
+| `GET /static/{deployKey}/**` | 访问部署静态资源 |
 
-### iframe 桥接通信
+## 详细文档
 
-预览页面通过 `postMessage` 与父页面通信：
+- 后端架构和协议细节：`blank-codefather-bakced/README.md`
+- 前端项目说明：`blank-codefather-fronted/README.md`
 
-| 方向 | 消息类型 | 说明 |
-|------|----------|------|
-| iframe → 父页面 | `BC_VISUAL_EDIT_BRIDGE_READY` | 桥接就绪 |
-| iframe → 父页面 | `BC_VISUAL_ELEMENT_SELECTED` | 用户点选了元素 |
-| 父页面 → iframe | `BC_VISUAL_EDIT_MODE` | 通知进入/退出编辑模式 |
+## 开发注意事项
 
-桥接脚本由 `StaticResourceController` 在返回 `index.html` 时自动注入。
+- 不要恢复 `chat_history` 运行时链路，当前主表是 `conversation_turn`。
+- 不要把可视化编辑上下文塞回用户 message 字符串，使用 `context` block。
+- 不要从 `plain_text` 构造模型上下文，模型回放只使用 `replay_json`。
+- 生成代码文件在本地目录，不在数据库。
+- 修改模型配置后，重启后端并清理相关 Redis memory。
 
-## 安全设计
-
-- **路径遍历防护**：`normalize() + startsWith()` 双重校验
-- **iframe 来源校验**：`event.origin` 严格匹配
-- **文件白名单**：可视化编辑只能修改白名单内的文件
-- **敏感信息脱敏**：所有密钥、密码使用环境变量或占位符，不提交到仓库
-
-## 许可证
+## License
 
 MIT
+

@@ -4,8 +4,15 @@ import { useRoute, useRouter } from 'vue-router'
 import hljs from 'highlight.js'
 import 'highlight.js/styles/github-dark.css'
 import MarkdownIt from 'markdown-it'
-import { adminDeleteApp, deleteMyApp, deployApp, downloadAppCode, getMyAppById } from '@/api/appController'
-import { listChatHistoryByPage } from '@/api/chatHistoryController'
+import {
+  adminDeleteApp,
+  chatStream,
+  deleteMyApp,
+  deployApp,
+  downloadAppCode,
+  getMyAppById,
+} from '@/api/appController'
+import { listConversationTurnByPage } from '@/api/conversationTurnController'
 import { getCodeGenTypeLabel } from '@/constants/appMeta'
 import { message, Modal } from 'ant-design-vue'
 import {
@@ -20,7 +27,7 @@ import {
 } from '@ant-design/icons-vue'
 import aiAvatarPng from '@/assets/aiAvatar.png'
 import { useLoginUserStore } from '@/stores/loginUser'
-import { API_BASE_URL, APP_PREVIEW_BASE_URL } from '@/config/runtimeEnv'
+import { APP_PREVIEW_BASE_URL } from '@/config/runtimeEnv'
 import AppDetailPopover from '@/components/app/AppDetailPopover.vue'
 import { APP_CODE_GEN_TYPE } from '@/constants/appMeta'
 
@@ -28,11 +35,14 @@ type ChatRole = 'user' | 'assistant'
 type PreviewInteractionMode = 'PREVIEW' | 'VISUAL_EDIT'
 
 interface ChatMessage {
+  id: string
   role: ChatRole
+  mode: string
+  blocks: API.ConversationBlock[]
   content: string
   createTime?: string
-  thinkingContent?: string
-  thinkingExpanded?: boolean
+  thinkingContent: string
+  thinkingExpanded: boolean
 }
 
 interface SelectedVisualElementInfo {
@@ -47,49 +57,17 @@ interface SelectedVisualElementInfo {
   sourceFilePath?: string
 }
 
-interface ClientStreamChunk {
+interface StreamFrame {
   type?: string
-  d?: string
+  turnId?: string
+  role?: string
+  mode?: string
+  index?: number
+  block?: API.ConversationBlock
   text?: string
-  meta?: Record<string, unknown>
+  code?: string
+  message?: string
 }
-
-type StreamMessageType = 'ai_response' | 'thinking' | 'tool_request' | 'tool_executed' | 'visual_edit_result'
-
-interface ParsedStreamChunk {
-  type: StreamMessageType
-  content: string
-  meta?: Record<string, unknown>
-}
-
-/**
- * 解析后端 SSE 流分片，对应后端 JsonMessageStreamHandler / VisualEditServiceImpl 的统一输出格式。
- * 所有消息（除 visual_edit_result 外）都走 {type, d}；纯文本兜底走 ai_response。
- */
-const parseStreamChunk = (rawData: string): ParsedStreamChunk | null => {
-  try {
-    const parsed = JSON.parse(rawData) as ClientStreamChunk
-    if (!parsed.type) {
-      return null
-    }
-    if (parsed.type === 'visual_edit_result') {
-      return {
-        type: 'visual_edit_result',
-        content: parsed.text ?? '',
-        meta: parsed.meta,
-      }
-    }
-    return {
-      type: parsed.type as StreamMessageType,
-      content: parsed.d ?? '',
-    }
-  } catch {
-    return { type: 'ai_response', content: rawData }
-  }
-}
-
-const VISUAL_EDIT_PROTOCOL_START = '[BC_VISUAL_EDIT]'
-const VISUAL_EDIT_PROTOCOL_END = '[/BC_VISUAL_EDIT]'
 
 const route = useRoute()
 const router = useRouter()
@@ -150,7 +128,7 @@ const deleting = ref(false)
 const downloading = ref(false)
 
 const messageListRef = ref<HTMLElement>()
-const eventSourceRef = ref<EventSource>()
+const streamAbortControllerRef = ref<AbortController>()
 const currentUserId = computed(() => String(loginUserStore.loginUser?.id ?? ''))
 const appOwnerId = computed(() => String(appInfo.value?.userId ?? ''))
 const canEditChat = computed(() => !!currentUserId.value && currentUserId.value === appOwnerId.value)
@@ -252,9 +230,9 @@ const scrollToBottom = async () => {
 }
 
 const closeStream = () => {
-  if (eventSourceRef.value) {
-    eventSourceRef.value.close()
-    eventSourceRef.value = undefined
+  if (streamAbortControllerRef.value) {
+    streamAbortControllerRef.value.abort()
+    streamAbortControllerRef.value = undefined
   }
 }
 
@@ -287,11 +265,11 @@ const fetchAppInfo = async () => {
 
 const extractDownloadFileName = (response: Response) => {
   const disposition = response.headers.get('content-disposition') || ''
-  const utf8Match = disposition.match(/filename\\*=UTF-8''([^;]+)/i)
+  const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i)
   if (utf8Match?.[1]) {
     return decodeURIComponent(utf8Match[1])
   }
-  const plainMatch = disposition.match(/filename=\"([^\"]+)\"/i)
+  const plainMatch = disposition.match(/filename="([^"]+)"/i)
   if (plainMatch?.[1]) {
     return plainMatch[1]
   }
@@ -332,18 +310,110 @@ const downloadCurrentAppCode = async () => {
   }
 }
 
-const fetchChatHistory = async () => {
+const syncMessageFields = (chatMessage: ChatMessage) => {
+  chatMessage.content = renderVisibleContent(chatMessage)
+  chatMessage.thinkingContent = renderThinkingContent(chatMessage.blocks)
+}
+
+const renderThinkingContent = (blocks: API.ConversationBlock[]) =>
+  blocks
+    .filter((block) => block.type === 'thinking')
+    .map((block) => block.text || '')
+    .join('')
+    .trim()
+
+const renderVisibleContent = (chatMessage: ChatMessage) => {
+  const lines: string[] = []
+  const hasContext = chatMessage.blocks.some((block) => block.type === 'context')
+  if (chatMessage.role === 'user' && hasContext) {
+    lines.push('[页面片段编辑]')
+  }
+  chatMessage.blocks.forEach((block) => {
+    switch (block.type) {
+      case 'text':
+        if (block.text) {
+          lines.push(block.text)
+        }
+        break
+      case 'tool_call':
+        lines.push(`[选择工具] ${block.name || 'tool'}`)
+        break
+      case 'tool_result':
+        if (block.text) {
+          lines.push(block.text)
+        }
+        break
+      case 'context':
+        if (chatMessage.role === 'user') {
+          lines.push(...renderContextLines(block.data || {}))
+        }
+        break
+      case 'result':
+        lines.push(
+          ['[系统结果]', `- 状态：${block.status || '-'}`, `- 摘要：${block.summary || ''}`].join('\n'),
+        )
+        break
+      default:
+        break
+    }
+  })
+  return lines.filter(Boolean).join('\n').trim()
+}
+
+const renderContextLines = (data: Record<string, unknown>) => {
+  const lines: string[] = []
+  if (data.elementTag) {
+    lines.push(`标签: ${String(data.elementTag)}`)
+  }
+  if (data.cssSelector || data.domPath) {
+    lines.push(`选择器: ${String(data.cssSelector || data.domPath)}`)
+  }
+  if (data.containerTextSummary) {
+    lines.push(`区块摘要: ${String(data.containerTextSummary)}`)
+  }
+  return lines
+}
+
+const createLocalMessage = (
+  role: ChatRole,
+  mode: string,
+  blocks: API.ConversationBlock[],
+  id = `local-${role}-${Date.now()}-${Math.random()}`,
+): ChatMessage => {
+  const chatMessage: ChatMessage = {
+    id,
+    role,
+    mode,
+    blocks: structuredClone(blocks),
+    content: '',
+    thinkingContent: '',
+    thinkingExpanded: role === 'assistant',
+  }
+  syncMessageFields(chatMessage)
+  return chatMessage
+}
+
+const normalizeHistoryMessage = (record: API.ConversationTurnVO): ChatMessage => {
+  return createLocalMessage(
+    record.role === 'user' ? 'user' : 'assistant',
+    record.mode || 'chat',
+    record.blocks || [],
+    record.id || `history-${Date.now()}-${Math.random()}`,
+  )
+}
+
+const fetchConversationTurns = async () => {
   if (!appId.value) {
     return
   }
   historyLoading.value = true
   try {
     const firstMsgTimestamp =
-      messages.value.length > 0 && messages.value[0] && (messages.value[0] as any).createTime
-        ? (messages.value[0] as any).createTime
+      messages.value.length > 0 && messages.value[0] && messages.value[0].createTime
+        ? messages.value[0].createTime
         : undefined
 
-    const res = await listChatHistoryByPage({
+    const res = await listConversationTurnByPage({
       appId: appId.value,
       pageSize: 10,
       lastCreateTime: firstMsgTimestamp,
@@ -354,7 +424,14 @@ const fetchChatHistory = async () => {
       hasMoreHistory.value = records.length >= 10
       historyTotal.value += records.length
 
-      const loadedMessages: ChatMessage[] = records.map((record) => normalizeHistoryMessage(record)).reverse()
+      const loadedMessages = records
+        .map((record) => {
+          const chatMessage = normalizeHistoryMessage(record)
+          chatMessage.createTime = record.createdAt
+          chatMessage.thinkingExpanded = false
+          return chatMessage
+        })
+        .reverse()
 
       if (messages.value.length === 0) {
         messages.value = loadedMessages
@@ -379,54 +456,31 @@ const fetchChatHistory = async () => {
   }
 }
 
-/**
- * 这里仍然复用原有聊天 SSE 链路，不新增接口：
- * - 对外继续只传 appId + message
- * - 页面片段编辑把选区信息编码进 message 协议块，后端再解析并进入可视化编辑分支
- */
-const buildChatRequestMessage = (content: string, elementInfo?: SelectedVisualElementInfo) => {
-  if (!isVisualEditMode.value || !elementInfo) {
-    return content
+const buildRequestBlocks = (content: string, elementInfo?: SelectedVisualElementInfo): API.ConversationBlock[] => {
+  const blocks: API.ConversationBlock[] = [{ type: 'text', text: content }]
+  if (isVisualEditMode.value && elementInfo) {
+    blocks.push({
+      type: 'context',
+      kind: 'visual_edit_selection',
+      data: {
+        elementTag: elementInfo.elementTag,
+        elementText: elementInfo.elementText,
+        cssSelector: elementInfo.cssSelector,
+        domPath: elementInfo.domPath,
+        outerHtml: elementInfo.outerHtml,
+        containerSelector: elementInfo.containerSelector,
+        containerTextSummary: elementInfo.containerTextSummary,
+        pagePath: elementInfo.pagePath,
+        sourceFilePath: elementInfo.sourceFilePath,
+      },
+    })
   }
-  const protocolPayload = JSON.stringify({
-    elementTag: elementInfo.elementTag,
-    elementText: elementInfo.elementText,
-    cssSelector: elementInfo.cssSelector,
-    domPath: elementInfo.domPath,
-    outerHtml: elementInfo.outerHtml,
-    containerSelector: elementInfo.containerSelector,
-    containerTextSummary: elementInfo.containerTextSummary,
-    pagePath: elementInfo.pagePath,
-    codeGenType: appInfo.value?.codeGenType ?? '',
-    sourceFilePath: elementInfo.sourceFilePath ?? '',
-  })
-  return `${VISUAL_EDIT_PROTOCOL_START}\n${protocolPayload}\n${VISUAL_EDIT_PROTOCOL_END}\n${content}`
+  return blocks
 }
 
-const buildSseUrl = (content: string, elementInfo?: SelectedVisualElementInfo) => {
-  const sseUrl = new URL(`${API_BASE_URL}/app/chat/gen/code`)
-  sseUrl.searchParams.set('appId', appId.value)
-  // 请求里的 message 仍然携带协议块；展示和入库则走单独的人类可读摘要格式。
-  sseUrl.searchParams.set('message', buildChatRequestMessage(content, elementInfo))
-  return sseUrl
-}
-
-const buildDisplayedUserMessage = (content: string, elementInfo?: SelectedVisualElementInfo) => {
-  if (!isVisualEditMode.value || !elementInfo) {
-    return content
-  }
-  return [
-    '[页面片段编辑]',
-    `标签: ${elementInfo.elementTag || '-'}`,
-    `选择器: ${elementInfo.cssSelector || elementInfo.domPath || '-'}`,
-    `区块摘要: ${elementInfo.containerTextSummary || '-'}`,
-    `诉求: ${content}`,
-  ].join('\n')
-}
-
-const handleVisualEditResult = async (meta: Record<string, unknown>, assistantMessage: ChatMessage) => {
-  const status = String(meta.status || '')
-  const summary = String(meta.summary || '')
+const handleResultBlock = async (block: API.ConversationBlock) => {
+  const status = String(block.status || '')
+  const summary = String(block.summary || '')
 
   if (status === 'success') {
     previewReady.value = true
@@ -446,6 +500,101 @@ const handleVisualEditResult = async (meta: Record<string, unknown>, assistantMe
   await scrollToBottom()
 }
 
+const ensureAssistantBlock = (assistantMessage: ChatMessage, index: number, block?: API.ConversationBlock) => {
+  while (assistantMessage.blocks.length <= index) {
+    assistantMessage.blocks.push({ type: 'text', text: '' })
+  }
+  if (block) {
+    assistantMessage.blocks[index] = structuredClone(block)
+  }
+}
+
+const handleStreamFrame = async (frame: StreamFrame, assistantMessage: ChatMessage) => {
+  switch (frame.type) {
+    case 'start':
+      assistantMessage.id = frame.turnId || assistantMessage.id
+      assistantMessage.mode = frame.mode || assistantMessage.mode
+      return
+    case 'block':
+      if (typeof frame.index !== 'number' || !frame.block) {
+        return
+      }
+      ensureAssistantBlock(assistantMessage, frame.index, frame.block)
+      syncMessageFields(assistantMessage)
+      if (frame.block.type === 'thinking') {
+        assistantMessage.thinkingExpanded = true
+      }
+      if (frame.block.type === 'result') {
+        await handleResultBlock(frame.block)
+      }
+      await scrollToBottom()
+      return
+    case 'delta':
+      if (typeof frame.index !== 'number') {
+        return
+      }
+      ensureAssistantBlock(assistantMessage, frame.index)
+      const block = assistantMessage.blocks[frame.index]
+      block.text = `${block.text || ''}${frame.text || ''}`
+      if (block.type === 'thinking') {
+        assistantMessage.thinkingExpanded = true
+      }
+      syncMessageFields(assistantMessage)
+      await scrollToBottom()
+      return
+    case 'error':
+      if (!assistantMessage.content && frame.message) {
+        assistantMessage.blocks.push({ type: 'text', text: frame.message })
+        syncMessageFields(assistantMessage)
+      }
+      assistantMessage.thinkingExpanded = false
+      if (frame.message) {
+        message.error(frame.message)
+      }
+      markStreamFinished()
+      return
+    case 'done':
+      assistantMessage.thinkingExpanded = false
+      markStreamFinished()
+      return
+    default:
+      return
+  }
+}
+
+const consumeNdjsonStream = async (response: Response, assistantMessage: ChatMessage) => {
+  const reader = response.body?.getReader()
+  if (!reader) {
+    throw new Error('当前浏览器不支持流式读取')
+  }
+  const decoder = new TextDecoder()
+  let buffer = ''
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) {
+      break
+    }
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = lines.pop() || ''
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed) {
+        continue
+      }
+      await handleStreamFrame(JSON.parse(trimmed) as StreamFrame, assistantMessage)
+    }
+  }
+  const tail = buffer.trim()
+  if (tail) {
+    await handleStreamFrame(JSON.parse(tail) as StreamFrame, assistantMessage)
+  }
+  if (streaming.value) {
+    assistantMessage.thinkingExpanded = false
+    markStreamFinished()
+  }
+}
+
 const sendMessage = async (messageText?: string) => {
   const content = (messageText ?? inputMessage.value).trim()
   if (!content || !appId.value || streaming.value || !canEditChat.value) {
@@ -456,7 +605,6 @@ const sendMessage = async (messageText?: string) => {
   }
 
   const elementInfo = selectedElement.value ? { ...selectedElement.value } : undefined
-
   if (isVisualEditMode.value) {
     if (!supportsVisualEdit.value) {
       message.warning('当前应用类型暂不支持页面片段编辑')
@@ -475,69 +623,40 @@ const sendMessage = async (messageText?: string) => {
   streaming.value = true
   closeStream()
 
-  messages.value.push({
-    role: 'user',
-    content: buildDisplayedUserMessage(content, elementInfo),
-  })
+  const requestBlocks = buildRequestBlocks(content, elementInfo)
+  messages.value.push(createLocalMessage('user', isVisualEditMode.value ? 'visual_edit' : 'chat', requestBlocks))
 
-  const assistantMessage = createAssistantMessage()
+  const assistantMessage = createLocalMessage(
+    'assistant',
+    isVisualEditMode.value ? 'visual_edit' : 'chat',
+    [],
+  )
   messages.value.push(assistantMessage)
-  scrollToBottom()
+  await scrollToBottom()
 
-  const eventSource = new EventSource(buildSseUrl(content, elementInfo).toString(), {
-    withCredentials: true,
-  })
-  eventSourceRef.value = eventSource
+  const abortController = new AbortController()
+  streamAbortControllerRef.value = abortController
 
-  eventSource.onmessage = async (event) => {
-    const rawData = event.data ?? ''
-    if (!rawData) {
-      return
+  try {
+    const response = await chatStream({
+      appId: appId.value,
+      mode: isVisualEditMode.value ? 'visual_edit' : 'chat',
+      blocks: requestBlocks,
+    })
+    if (!response.ok) {
+      throw new Error(`请求失败: ${response.status}`)
     }
-    if (rawData === '[DONE]' || rawData === 'done') {
-      assistantMessage.thinkingExpanded = false
-      markStreamFinished()
-      return
-    }
-
-    const chunk = parseStreamChunk(rawData)
-    if (!chunk) {
-      return
-    }
-
-    switch (chunk.type) {
-      case 'thinking': {
-        assistantMessage.thinkingContent += chunk.content
-        assistantMessage.thinkingExpanded = true
-        await scrollToBottom()
-        return
-      }
-      case 'visual_edit_result': {
-        assistantMessage.content += chunk.content
-        await handleVisualEditResult(chunk.meta ?? {}, assistantMessage)
-        return
-      }
-      case 'ai_response':
-      case 'tool_request':
-      case 'tool_executed':
-      default: {
-        assistantMessage.content += chunk.content
-        await scrollToBottom()
-      }
-    }
-  }
-
-  eventSource.addEventListener('done', () => {
-    assistantMessage.thinkingExpanded = false
-    markStreamFinished()
-  })
-
-  eventSource.onerror = () => {
-    if (!streaming.value) {
+    await consumeNdjsonStream(response, assistantMessage)
+  } catch (error) {
+    if ((error as Error).name === 'AbortError') {
       return
     }
     if (!assistantMessage.content) {
-      assistantMessage.content = isVisualEditMode.value ? '页面片段修改中断，请重试。' : '生成中断，请重试。'
+      assistantMessage.blocks.push({
+        type: 'text',
+        text: isVisualEditMode.value ? '页面片段修改中断，请重试。' : '生成中断，请重试。',
+      })
+      syncMessageFields(assistantMessage)
     }
     assistantMessage.thinkingExpanded = false
     markStreamFinished()
@@ -631,51 +750,6 @@ const deleteCurrentApp = () => {
   })
 }
 
-const THINKING_TAG_PATTERN = /<thinking>([\s\S]*?)<\/thinking>/i
-
-const parseAssistantContent = (rawContent: string) => {
-  const safeContent = rawContent || ''
-  const match = safeContent.match(THINKING_TAG_PATTERN)
-  if (!match) {
-    return {
-      content: safeContent,
-      thinkingContent: '',
-    }
-  }
-
-  return {
-    content: safeContent.replace(THINKING_TAG_PATTERN, '').trim(),
-    thinkingContent: match[1]?.trim() || '',
-  }
-}
-
-const createAssistantMessage = (): ChatMessage => ({
-  role: 'assistant',
-  content: '',
-  thinkingContent: '',
-  thinkingExpanded: true,
-})
-
-const normalizeHistoryMessage = (record: API.ChatHistory): ChatMessage => {
-  const role = (record.massageType === 'user' ? 'user' : 'assistant') as ChatRole
-  if (role === 'user') {
-    return {
-      role,
-      content: record.message || '',
-      createTime: record.createTime,
-    }
-  }
-
-  const parsed = parseAssistantContent(record.message || '')
-  return {
-    role,
-    content: parsed.content,
-    createTime: record.createTime,
-    thinkingContent: parsed.thinkingContent,
-    thinkingExpanded: false,
-  }
-}
-
 const toggleThinking = (item: ChatMessage) => {
   item.thinkingExpanded = !item.thinkingExpanded
 }
@@ -685,10 +759,6 @@ const hasThinking = (item: ChatMessage) =>
 
 const renderMarkdown = (content: string) => markdown.render(content || '')
 
-/**
- * postMessage 处理处要校验来源域名，
- * 否则浏览器里任何其它窗口都可能伪造“已选中元素”消息。
- */
 const handlePreviewWindowMessage = (event: MessageEvent) => {
   if (!previewOrigin.value || event.origin !== previewOrigin.value) {
     return
@@ -718,13 +788,6 @@ const handlePreviewWindowMessage = (event: MessageEvent) => {
   }
 }
 
-/**
- * 这里是前后端约定好的选区协议：
- * - 父页只负责告诉 iframe“现在是否处于编辑模式”
- * - iframe 负责 hover / click 捕获，并通过 postMessage 回传选中的页面片段信息
- *
- * TODO: 二期可以在这里增加“元素列表兜底入口”，避免用户完全依赖点选。
- */
 const syncPreviewEditorMode = () => {
   const frameWindow = previewFrameRef.value?.contentWindow
   if (!frameWindow || !previewOrigin.value) {
@@ -790,7 +853,7 @@ watch(
 onMounted(async () => {
   window.addEventListener('message', handlePreviewWindowMessage)
   await fetchAppInfo()
-  await fetchChatHistory()
+  await fetchConversationTurns()
   const initPrompt = String(route.query.initPrompt || '').trim()
   if (initPrompt && canEditChat.value && historyTotal.value === 0) {
     await sendMessage(initPrompt)
@@ -855,14 +918,14 @@ onBeforeUnmount(() => {
                 type="link"
                 size="small"
                 :loading="historyLoading"
-                @click="fetchChatHistory"
+                @click="fetchConversationTurns"
               >
                 加载更多
               </a-button>
             </div>
             <div
               v-for="(item, index) in messages"
-              :key="`${item.role}-${index}`"
+              :key="item.id || `${item.role}-${index}`"
               class="message-row"
               :class="item.role"
             >

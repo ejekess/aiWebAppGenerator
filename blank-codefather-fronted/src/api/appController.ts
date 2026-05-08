@@ -72,18 +72,14 @@ export async function adminUpdateApp(
   })
 }
 
-/** 此处后端没有提供注释 GET /app/chat/gen/code */
-export async function chatGenCode(
-  // 叠加生成的Param类型 (非body参数swagger默认没有生成对象)
-  params: API.chatGenCodeParams,
-  options?: { [key: string]: any }
-) {
-  return request<API.ServerSentEventString[]>('/app/chat/gen/code', {
-    method: 'GET',
-    params: {
-      ...params,
+export async function chatStream(body: API.ConversationStreamRequest) {
+  return fetch(`${API_BASE_URL}/app/chat/stream`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
     },
-    ...(options || {}),
+    body: JSON.stringify(body),
   })
 }
 

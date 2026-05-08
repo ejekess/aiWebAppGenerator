@@ -8,7 +8,7 @@ import ACCESS_ENUM from '@/access/accessEnum'
 import AppChatPage from '@/app/AppChatPage.vue'
 import AppManagePage from '@/admin/AppManagePage.vue'
 import AppEditPage from '@/app/AppEditPage.vue'
-import ChatHistoryManagePage from '@/admin/ChatHistoryManagePage.vue'
+import ConversationTurnManagePage from '@/admin/ConversationTurnManagePage.vue'
 
 export const routes = [
   {
@@ -80,9 +80,9 @@ export const routes = [
     },
   },
   {
-    path: '/admin/chatHistoryManage',
+    path: '/admin/conversationTurnManage',
     name: '对话管理',
-    component: ChatHistoryManagePage,
+    component: ConversationTurnManagePage,
     meta: {
       access: ACCESS_ENUM.ADMIN,
     },

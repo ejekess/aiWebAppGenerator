@@ -84,9 +84,9 @@ declare namespace API {
     message?: string
   }
 
-  type BaseResponsePageChatHistory = {
+  type BaseResponsePageConversationTurnVO = {
     code?: number
-    data?: PageChatHistory
+    data?: PageConversationTurnVO
     message?: string
   }
 
@@ -114,35 +114,48 @@ declare namespace API {
     message?: string
   }
 
-  type chatGenCodeParams = {
-    appId: string
-    message: string
-  }
-
-  type ChatHistory = {
+  type ConversationBlock = {
+    type?: string
+    text?: string
     id?: string
-    appId?: string
-    massageType?: string
-    message?: string
-    parentId?: string
-    userId?: string
-    createTime?: string
-    updateTime?: string
-    isDelete?: number
+    name?: string
+    argsText?: string
+    toolCallId?: string
+    kind?: string
+    status?: string
+    summary?: string
+    data?: Record<string, any>
   }
 
-  type ChatHistoryQueryRequest = {
+  type ConversationStreamRequest = {
+    appId?: string
+    mode?: string
+    blocks?: ConversationBlock[]
+  }
+
+  type ConversationTurnQueryRequest = {
     pageNum?: number
     pageSize?: number
     sortedField?: string
     sortOrder?: string
     id?: string
     appId?: string
-    message?: string
-    massageType?: string
+    messageType?: string
+    plainText?: string
     userId?: string
-    parentId?: string
     lastCreateTime?: string
+  }
+
+  type ConversationTurnVO = {
+    id?: string
+    appId?: string
+    role?: string
+    mode?: string
+    blocks?: ConversationBlock[]
+    plainText?: string
+    userId?: string
+    createdAt?: string
+    updatedAt?: string
   }
 
   type DeleteRequest = {
@@ -165,7 +178,7 @@ declare namespace API {
     id: string
   }
 
-  type listChatHistoryByPageParams = {
+  type listConversationTurnByPageParams = {
     appId: string
     pageSize?: number
     lastCreateTime?: string
@@ -191,8 +204,8 @@ declare namespace API {
     optimizeCountQuery?: boolean
   }
 
-  type PageChatHistory = {
-    records?: ChatHistory[]
+  type PageConversationTurnVO = {
+    records?: ConversationTurnVO[]
     pageNumber?: number
     pageSize?: number
     totalPage?: number
@@ -225,8 +238,6 @@ declare namespace API {
   type removeParams = {
     id: string
   }
-
-  type ServerSentEventString = true
 
   type serveStaticResourceParams = {
     deployKey: string

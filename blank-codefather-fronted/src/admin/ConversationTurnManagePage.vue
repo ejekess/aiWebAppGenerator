@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { listChatHistoryByPageForAdmin } from '@/api/chatHistoryController'
+import { listConversationTurnByPageForAdmin } from '@/api/conversationTurnController'
 
 const columns = [
   {
@@ -16,13 +16,13 @@ const columns = [
   },
   {
     title: '消息类型',
-    dataIndex: 'massageType',
-    key: 'massageType',
+    dataIndex: 'messageType',
+    key: 'messageType',
   },
   {
     title: '消息内容',
-    dataIndex: 'message',
-    key: 'message',
+    dataIndex: 'plainText',
+    key: 'plainText',
     ellipsis: true,
   },
   {
@@ -32,33 +32,33 @@ const columns = [
   },
   {
     title: '创建时间',
-    dataIndex: 'createTime',
-    key: 'createTime',
+    dataIndex: 'createdAt',
+    key: 'createdAt',
   },
 ]
 
-const data = ref<API.ChatHistory[]>([])
+const data = ref<API.ConversationTurnVO[]>([])
 const loading = ref(false)
 const total = ref(0)
-const searchParams = ref<API.ChatHistoryQueryRequest>({
+const searchParams = ref<API.ConversationTurnQueryRequest>({
   pageNum: 1,
   pageSize: 10,
   appId: undefined,
-  massageType: undefined,
+  messageType: undefined,
   userId: undefined,
 })
 
 const fetchData = async () => {
   loading.value = true
   try {
-    const params: API.ChatHistoryQueryRequest = {
+    const params: API.ConversationTurnQueryRequest = {
       pageNum: searchParams.value.pageNum ?? 1,
       pageSize: searchParams.value.pageSize ?? 10,
       appId: searchParams.value.appId?.trim() || undefined,
-      massageType: searchParams.value.massageType?.trim() || undefined,
+      messageType: searchParams.value.messageType?.trim() || undefined,
       userId: searchParams.value.userId?.trim() || undefined,
     }
-    const res = await listChatHistoryByPageForAdmin(params)
+    const res = await listConversationTurnByPageForAdmin(params)
     if (res.data.code === 0 && res.data.data) {
       data.value = res.data.data.records ?? []
       total.value = res.data.data.totalRow ?? 0
@@ -89,14 +89,14 @@ const handleTableChange = (pagination: any) => {
 </script>
 
 <template>
-  <div class="chat-history-manage-page">
+  <div class="conversation-turn-manage-page">
     <a-form layout="inline" :model="searchParams" @finish="doSearch" class="search-form">
       <a-form-item label="应用 ID">
         <a-input v-model:value="searchParams.appId" placeholder="输入应用 ID" allow-clear />
       </a-form-item>
       <a-form-item label="消息类型">
         <a-select
-          v-model:value="searchParams.massageType"
+          v-model:value="searchParams.messageType"
           placeholder="选择消息类型"
           allow-clear
           :options="[
@@ -129,9 +129,9 @@ const handleTableChange = (pagination: any) => {
       class="data-table"
     >
       <template #bodyCell="{ column, record }">
-        <template v-if="column.dataIndex === 'massageType'">
-          <a-tag :color="record.massageType === 'user' ? 'blue' : 'green'">
-            {{ record.massageType === 'user' ? 'User' : 'Assistant' }}
+        <template v-if="column.dataIndex === 'messageType'">
+          <a-tag :color="record.role === 'user' ? 'blue' : 'green'">
+            {{ record.role === 'user' ? 'User' : 'Assistant' }}
           </a-tag>
         </template>
         <template v-else-if="column.dataIndex === 'appId'">
@@ -150,7 +150,7 @@ const handleTableChange = (pagination: any) => {
 </template>
 
 <style scoped>
-.chat-history-manage-page {
+.conversation-turn-manage-page {
   padding: 24px;
   background: #fff;
   border-radius: 8px;
